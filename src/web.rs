@@ -120,8 +120,8 @@ pub fn judge(t: &Target, curl_ok: bool, code: u32, bytes: u64, secs: f64, why: &
     let ok = curl_ok && status_ok && bytes >= t.min_bytes;
     let note = if ok {
         String::new()
-    } else if !curl_ok && (12_000..=24_000).contains(&bytes) && t.min_bytes > 24_000 {
-        format!("connection cut after {bytes} bytes: the typical ~16 KB TSPU throttle of Cloudflare-hosted sites")
+    } else if !curl_ok && (4_000..=32_000).contains(&bytes) && t.min_bytes > 24_000 {
+        format!("connection cut after {bytes} bytes: the TSPU throttle of Cloudflare-hosted sites and foreign hosters (~16 KB on most operators, 6-25 KB reported)")
     } else if !curl_ok && bytes > 0 {
         format!("transfer broke after {bytes} bytes; {why}")
     } else if !curl_ok {

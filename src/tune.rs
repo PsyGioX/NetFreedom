@@ -170,15 +170,15 @@ impl Scenario {
 
 /// `--quick` for the bypass goal: the strategies that are most often the answer (about a third of
 /// the full run).
-const QUICK_BYPASS: [&str; 12] = ["hostfake", "alt13", "disorder-ya", "hf-mail", "hf-vk", "hf-r3", "mask-hf", "balanced", "mask", "disorder", "alt11", "split"];
+const QUICK_BYPASS: [&str; 15] = ["hostfake", "alt13", "disorder-ya", "hf-mail", "hf-vk", "hf-ok", "hf-r3", "mask-hf", "balanced", "mask", "hello-cut-a", "hostfake-tcp", "disorder", "alt11", "split"];
 
 /// One-factor variants of the strategies that won in field reports (see tools/gen_strategies.py).
 /// They differ from each other only in the TLS technique, which has no effect on the latency of the
 /// WARP handshake, so the game goal skips them (unless `--full`) instead of measuring 13 more
 /// scenarios that cannot differ; the bypass goal runs them all.
-const BYPASS_VARIANTS: [&str; 13] = [
+const BYPASS_VARIANTS: [&str; 16] = [
     "hf-mail", "hf-vk", "hf-gosuslugi", "hf-ozon", "hf-rzd", "hf-dzen", "hf-r3", "hf-r8", "hf-plain-order", "disorder-mail", "disorder-r3", "mask-hf",
-    "mask-hostfake-ts",
+    "mask-hostfake-ts", "hf-ok", "hf-sber", "hf-wb",
 ];
 
 /// Builds the list of scenarios for the given options (pure, unit-tested). Every strategy is unique
@@ -190,7 +190,7 @@ pub fn scenarios(a: &TuneArgs) -> Vec<Scenario> {
         let label = if a.bypass { "no bypass (baseline)" } else { "plain WARP (no bypass)" };
         v.push(Scenario { label: label.into(), profile: None, mode: 0, penalty: 0.0, bypass_goal: a.bypass });
     }
-    for p in profiles::PROFILES.iter().filter(|p| wanted(p)) {
+    for p in profiles::all().iter().filter(|p| wanted(p)) {
         if a.bypass {
             if p.is_bypass() && (!a.quick || QUICK_BYPASS.contains(&p.name)) {
                 v.push(Scenario { label: p.name.into(), profile: Some(p), mode: 1, penalty: 0.0, bypass_goal: true });
@@ -472,7 +472,7 @@ fn append_report(layout: &Layout, lines: &[String]) {
 }
 
 fn report_text(results: &[Result1], a: &TuneArgs, started: u64, finished: bool) -> String {
-    let goal = if a.bypass { "bypass (real downloads)".to_string() } else { format!("games through WARP, target {}, {} probes", a.target, a.count) };
+    let goal = if a.bypass { "bypass (real downloads)".to_string() } else { format!("WARP mode (games and all sites), target {}, {} probes", a.target, a.count) };
     let mut t = format!("netfreedom tune report, {}\ngoal: {goal} | timeout {} s{}\n\n", fmt_utc(started), a.timeout_s, if finished { "" } else { "\nINCOMPLETE: stopped before all scenarios were measured" });
     for (i, r) in results.iter().enumerate() {
         t.push_str(&format!("{:>2}. {}\n      {}\n", i + 1, r.scenario.label, describe(r)));
@@ -520,7 +520,7 @@ pub fn run(layout: &Layout, mut a: TuneArgs) -> Result<(), String> {
     if a.bypass {
         println!("Goal: bypass without WARP. Each strategy is started and real files are downloaded (Cloudflare, Discord, YouTube).");
     } else {
-        println!("Goal: games through WARP, target {}. WARP will connect and disconnect repeatedly; do not play or download meanwhile.", a.target);
+        println!("Goal: WARP mode (games and all sites), target {}. WARP will connect and disconnect repeatedly; do not play or download meanwhile.", a.target);
     }
     println!("Ctrl+C stops safely and still shows what was measured. Results are saved after every scenario.");
     if !ui::yes_no("Start?") {
@@ -816,15 +816,15 @@ mod tests {
     #[test]
     fn scenario_lists_have_no_duplicates() {
         let all = scenarios(&TuneArgs::default());
-        // baseline + 9 WARP strategies + 37 bypass strategies (low latency)
-        assert_eq!(all.len(), 1 + 9 + 37, "the 13 one-factor variants are not measured for the game goal");
+        // baseline + 9 WARP strategies + 42 bypass strategies (low latency)
+        assert_eq!(all.len(), 1 + 9 + 42, "the 16 one-factor variants are not measured for the game goal");
         assert!(all[0].profile.is_none());
         let labels: std::collections::HashSet<_> = all.iter().map(|s| s.label.clone()).collect();
         assert_eq!(labels.len(), all.len());
         assert_eq!(scenarios(&TuneArgs { quick: true, ..Default::default() }).len(), 1 + 9);
-        assert_eq!(scenarios(&TuneArgs { full: true, ..Default::default() }).len(), 1 + 9 + 100);
+        assert_eq!(scenarios(&TuneArgs { full: true, ..Default::default() }).len(), 1 + 9 + 116);
         let b = scenarios(&TuneArgs { bypass: true, ..Default::default() });
-        assert_eq!(b.len(), 1 + 50, "bypass goal: baseline + the 50 bypass strategies, no WARP strategies");
+        assert_eq!(b.len(), 1 + 58, "bypass goal: baseline + the 58 bypass strategies, no WARP strategies");
         assert!(b.iter().skip(1).all(|s| s.bypass_goal && s.profile.unwrap().is_bypass()));
         let q = scenarios(&TuneArgs { bypass: true, quick: true, ..Default::default() });
         assert_eq!(q.len(), 1 + QUICK_BYPASS.len(), "every quick name must exist in the table");

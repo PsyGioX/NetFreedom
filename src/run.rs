@@ -127,7 +127,7 @@ fn choose_profile(cfg: &Config, arg: &Option<String>, bypass: bool, headless: bo
     }
     println!();
     println!("{}", if bypass { "Select a bypass strategy (no WARP):" } else { "Select a strategy (WARP strategies = least overhead, recommended):" });
-    let shown: Vec<&'static Profile> = profiles::PROFILES.iter().filter(|p| !bypass || p.is_bypass()).collect();
+    let shown: Vec<&'static Profile> = profiles::all().iter().filter(|p| !bypass || p.is_bypass()).collect();
     let last_idx = last.and_then(|l| shown.iter().position(|p| std::ptr::eq(l, *p))).map(|i| i + 1);
     pick_from_list(&shown, last_idx, &layout_bin())
 }
@@ -208,7 +208,7 @@ fn pick_from_list(shown: &[&'static Profile], last_idx: Option<usize>, bin: &str
 }
 
 fn bypass_names() -> String {
-    profiles::PROFILES.iter().filter(|p| p.is_bypass()).map(|p| p.name).collect::<Vec<_>>().join(", ")
+    profiles::all().iter().filter(|p| p.is_bypass()).map(|p| p.name).collect::<Vec<_>>().join(", ")
 }
 
 fn read_ports(prompt: &str, default: &str) -> Result<String, String> {

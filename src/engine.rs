@@ -128,6 +128,11 @@ pub struct Rule {
     pub exclude: Option<HostList>,
     /// `--nf-mask`: QUIC fakes are built per packet (see [`mask`]) instead of sent from the blobs.
     pub mask: Option<Mask>,
+    /// `--nf-quic=drop`: a QUIC datagram this rule selects is not forwarded at all. UDP is the first
+    /// thing a filter cuts (since Oct 2026, with TCP left alone), so the browser is better off
+    /// falling back to TCP at once than waiting for a handshake that never finishes. Applies to
+    /// QUIC only: any other protocol on the same ports passes.
+    pub drop_quic: bool,
 }
 
 impl Rule {
@@ -333,6 +338,7 @@ struct Seg {
     autottl: Option<AutoTtl>,
     fake_syndata: Option<Vec<u8>>,
     udp_only: Option<String>,
+    quic_drop: bool,
     tcp_only: Option<String>,
     mask: Option<Mask>,
 }
@@ -356,6 +362,7 @@ impl Seg {
             autottl: None,
             fake_syndata: None,
             udp_only: None,
+            quic_drop: false,
             tcp_only: None,
             mask: None,
         }
@@ -389,12 +396,16 @@ impl Seg {
                 r.ips = self.ips;
                 r.ips_exclude = self.ipx;
                 r.mask = self.mask;
+                r.drop_quic = self.quic_drop;
                 rules.push(r);
                 Ok(())
             }
             (None, Some(ports)) => {
                 if let Some(o) = self.udp_only {
                     return Err(format!("unsupported option {o}"));
+                }
+                if self.quic_drop {
+                    return Err("--nf-quic=drop in a TCP rule".into());
                 }
                 // winws creates a TCP flow record only on SYN and counts every captured packet,
                 // SYN included, so with --dpi-desync-cutoff=n1/n2 the first data packet is already
@@ -668,6 +679,13 @@ impl Plan {
                 }
                 // NetFreedom's own: masked fakes (native engine only; nfqws never sees it)
                 "--nf-mask" => seg.mask = Some(Mask::parse(v)?),
+                // NetFreedom's own: QUIC is not forwarded (the browser falls back to TCP); `fake`
+                // is the default behaviour and may be written out
+                "--nf-quic" => match v {
+                    "drop" => seg.quic_drop = true,
+                    "fake" => seg.quic_drop = false,
+                    _ => return Err(format!("bad --nf-quic={v} (drop or fake)")),
+                },
                 "--dpi-desync-ttl" => seg.udp.ttl = Some(v.parse().ok().filter(|n| *n >= 1).ok_or("bad --dpi-desync-ttl")?),
                 "--dpi-desync-ttl6" => seg.udp.ttl6 = Some(v.parse().ok().filter(|n| *n >= 1).ok_or("bad --dpi-desync-ttl6")?),
                 "--ip-id" if v == "zero" => {
@@ -889,6 +907,8 @@ pub struct Stats {
     pub passed: u64,
     /// ClientHellos (TCP) and QUIC Initials that arrived in several pieces and were handled as one.
     pub reassembled: u64,
+    /// QUIC datagrams held back by a `--nf-quic=drop` rule.
+    pub quic_dropped: u64,
 }
 
 const FLOW_TTL_MS: u64 = 60_000;
@@ -965,6 +985,8 @@ pub struct Engine {
     qhold: HashMap<FlowKey, QHold>,
     /// Some UDP rule selects by host name, so a QUIC Initial has to be read before it is judged.
     host_rules: bool,
+    /// Some UDP rule drops QUIC (`--nf-quic=drop`).
+    drop_rules: bool,
     scratch: Vec<u8>,
     rng: u32,
     pub stats: Stats,
@@ -973,6 +995,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(rules: Vec<Rule>, seed: u32) -> Self {
         let host_rules = rules.iter().any(|r| r.include.is_some() || r.exclude.is_some());
+        let drop_rules = rules.iter().any(|r| r.drop_quic);
         Self {
             rules,
             tcp: Vec::new(),
@@ -982,6 +1005,7 @@ impl Engine {
             reasm: HashMap::new(),
             qhold: HashMap::new(),
             host_rules,
+            drop_rules,
             scratch: Vec::with_capacity(2048),
             rng: seed | 1,
             stats: Stats::default(),
@@ -1085,8 +1109,13 @@ impl Engine {
         self.udp_desync(pkt, addr, now_ms, HostArg::Compute, io);
     }
 
-    /// UDP: fakes (if a rule wants them), then the datagram itself.
-    fn udp_desync(&mut self, pkt: &[u8], addr: &Addr, now: u64, host: HostArg, io: &mut dyn PacketIo) {
+    /// UDP: fakes (if a rule wants them), then the datagram itself. Returns `true` when the
+    /// datagram was dropped (`--nf-quic=drop`): the rest of a held QUIC hello goes the same way.
+    fn udp_desync(&mut self, pkt: &[u8], addr: &Addr, now: u64, host: HostArg, io: &mut dyn PacketIo) -> bool {
+        if self.drop_rules && self.quic_is_dropped(pkt, &host) {
+            self.stats.quic_dropped += 1;
+            return true;
+        }
         let fakes = self.plan_fakes(pkt, now, host);
         if let Some((rule_idx, class, ip_id)) = fakes {
             let u = parse_udp(pkt).expect("parsed above");
@@ -1129,6 +1158,26 @@ impl Engine {
             self.stats.passed += 1;
         }
         io.send(pkt, addr);
+        false
+    }
+
+    /// Does a `--nf-quic=drop` rule select this datagram? Same first-match rule as the fakes: the
+    /// first rule whose port, address, protocol and host filters fit decides.
+    fn quic_is_dropped(&self, pkt: &[u8], host: &HostArg) -> bool {
+        let Some(u) = parse_udp(pkt) else { return false };
+        let Some(payload) = pkt.get(u.payload_off..) else { return false };
+        if classify_udp(payload) != Some(U7::Quic) {
+            return false;
+        }
+        let host: Option<String> = match host {
+            HostArg::Given(h) => h.clone(),
+            HostArg::Compute if self.host_rules => quic_sni::host(payload),
+            HostArg::Compute => None,
+        };
+        self.rules
+            .iter()
+            .find(|r| r.matches_port(u.dport) && r.matches_ip(&u.dst, u.v6) && r.matches_l7(Some(U7::Quic)) && r.matches_host(host.as_deref()))
+            .is_some_and(|r| r.drop_quic)
     }
 
     /// QUIC: a ClientHello that does not fit into one Initial continues in the next datagram, and
@@ -1180,11 +1229,14 @@ impl Engine {
         }
         let host = h.crypto.host();
         let mut it = h.held.into_iter();
-        if let Some(first) = it.next() {
-            self.udp_desync(&first.pkt, &first.addr, now, HostArg::Given(host), io);
-        }
+        let dropped = match it.next() {
+            Some(first) => self.udp_desync(&first.pkt, &first.addr, now, HostArg::Given(host), io),
+            None => false,
+        };
         for x in it {
-            io.send(&x.pkt, &x.addr);
+            if !dropped {
+                io.send(&x.pkt, &x.addr);
+            }
         }
     }
 
@@ -2301,6 +2353,71 @@ mod tests {
         assert_eq!(io.sent, vec![l1], "the name never came: an include list cannot match, the datagram goes alone");
     }
 
+    // ------------------------------------------------------------------------ QUIC drop
+
+    fn quic_drop_rules(extra: &[&str]) -> Vec<Rule> {
+        let mut a = vec!["--wf-raw=x", "--filter-udp=443"];
+        a.extend_from_slice(extra);
+        a.extend_from_slice(&["--dpi-desync=fake", "--dpi-desync-repeats=2", "--dpi-desync-fake-quic=PAT", "--nf-quic=drop"]);
+        Plan::from_args(&s(&a), &tcp_reader).unwrap().rules
+    }
+
+    #[test]
+    fn a_drop_rule_swallows_the_quic_hello_of_a_listed_host_even_when_it_came_in_two_datagrams() {
+        let rules = quic_drop_rules(&["--hostlist-domains=example.org"]);
+        assert!(rules[0].drop_quic);
+        let (d1, d2) = quic_pair("late.example.org");
+        let mut e = Engine::new(rules, 3);
+        let mut io = Mock::default();
+        e.handle(&d1, &Addr::default(), 0, &mut io);
+        e.handle(&d2, &Addr::default(), 1, &mut io);
+        assert!(io.sent.is_empty(), "no fakes and no datagram: the browser falls back to TCP");
+        assert_eq!((e.stats.quic_dropped, e.stats.fakes_sent), (1, 0));
+    }
+
+    #[test]
+    fn a_drop_rule_lets_unlisted_hosts_and_other_udp_through_untouched() {
+        let (d1, d2) = quic_pair("late.other.test");
+        let mut e = Engine::new(quic_drop_rules(&["--hostlist-domains=example.org"]), 3);
+        let mut io = Mock::default();
+        e.handle(&d1, &Addr::default(), 0, &mut io);
+        e.handle(&d2, &Addr::default(), 1, &mut io);
+        assert_eq!(io.sent, vec![d1, d2], "an unlisted name keeps its QUIC");
+        // UDP 443 that is not QUIC (here: noise) is not the rule's business even without a host list
+        let noise = udp4(50000, 443, 64, 9, &[0x13; 40]);
+        let sent = run_udp(quic_drop_rules(&[]), &noise);
+        assert_eq!(sent, vec![noise]);
+    }
+
+    #[test]
+    fn a_drop_rule_without_a_host_list_drops_every_quic_initial_to_its_addresses() {
+        let orig = udp4(50000, 443, 128, 0x1234, &sample_initial(1200));
+        let mut e = Engine::new(quic_drop_rules(&[]), 3);
+        let mut io = Mock::default();
+        e.handle(&orig, &Addr::default(), 0, &mut io);
+        assert!(io.sent.is_empty());
+        assert_eq!(e.stats.quic_dropped, 1);
+    }
+
+    #[test]
+    fn the_first_matching_rule_decides_so_a_fake_rule_in_front_keeps_its_quic() {
+        // rule 1 (fake, no drop) selects the datagram first: the later drop rule never sees it
+        let a = s(&["--wf-raw=x", "--filter-udp=443", "--dpi-desync=fake", "--dpi-desync-repeats=1", "--new", "--filter-udp=443", "--dpi-desync=fake", "--nf-quic=drop"]);
+        let rules = Plan::from_args(&a, &tcp_reader).unwrap().rules;
+        let orig = udp4(50000, 443, 128, 0x1234, &sample_initial(1200));
+        let sent = run_udp(rules, &orig);
+        assert_eq!(sent.last().unwrap(), &orig);
+        assert_eq!(sent.len(), 2, "one fake and the original");
+    }
+
+    #[test]
+    fn nf_quic_is_validated() {
+        assert!(Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=multisplit", "--dpi-desync-split-pos=1", "--nf-quic=drop"]), &tcp_reader).is_err(), "QUIC is not TCP");
+        assert!(Plan::from_args(&s(&["--wf-raw=x", "--filter-udp=443", "--dpi-desync=fake", "--nf-quic=maybe"]), &tcp_reader).is_err());
+        let ok = Plan::from_args(&s(&["--wf-raw=x", "--filter-udp=443", "--dpi-desync=fake", "--nf-quic=fake"]), &tcp_reader).unwrap();
+        assert!(!ok.rules[0].drop_quic);
+    }
+
     // ------------------------------------------------------------------------ masked fakes
 
     #[test]
@@ -2445,7 +2562,7 @@ mod tests {
             assert!(rest.iter().all(|a| !a.starts_with("--nf-")), "{}", p.name);
             assert!(rest.iter().any(|a| a.starts_with("--dpi-desync=")), "{}", p.name);
         }
-        assert_eq!(n, 8, "mask, mask-lite, mask-disorder, mask-split, mask-hostfake, mask-hf, mask-hostfake-ts and warp-mask");
+        assert_eq!(n, 9, "mask, mask-lite, mask-disorder, mask-split, mask-hostfake, mask-hf, mask-hostfake-ts, mask-tcp and warp-mask");
     }
 
     #[test]

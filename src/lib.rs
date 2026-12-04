@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! netfreedom: games through Cloudflare WARP with a DPI-evasion engine handling the handshake.
+//! netfreedom: full access through Cloudflare WARP (games, Telegram, Instagram, WhatsApp, any site) with a DPI-evasion engine handling the handshake.
 //!
 //! Windows: the built-in engine (`engine`, `native`) on the WinDivert driver. Linux: nfqws + nftables (NFQUEUE). The platform-independent logic
 //! (profiles, capture settings, config, statistics, the native engine model, nft rule generation)

@@ -21,6 +21,7 @@
 pub use crate::profiles_data::{PROFILES, WFRAW};
 
 /// One selectable strategy.
+#[derive(Clone, Copy)]
 pub struct Profile {
     pub name: &'static str,
     /// One line for `netfreedom list` and the menus.
@@ -43,7 +44,7 @@ impl Profile {
     }
 }
 
-/// Name of the recommended default strategy for games through WARP.
+/// Name of the recommended default strategy for the WARP mode (games and all sites).
 pub const DEFAULT_PROFILE: &str = "warp";
 /// Name of the recommended first try for bypassing blocks without WARP.
 pub const DEFAULT_BYPASS: &str = "hostfake";
@@ -76,10 +77,98 @@ pub fn find(name: &str) -> Option<&'static Profile> {
     } else {
         n
     };
-    PROFILES
-        .iter()
+    all().iter()
         .find(|p| p.name.eq_ignore_ascii_case(n))
         .or_else(|| legacy(n).and_then(|l| PROFILES.iter().find(|p| p.name == l)))
+}
+
+// ------------------------------------------------------------------------ user strategies
+
+/// File with the user's own bypass strategies, in `utils/` next to the settings.
+pub const USER_FILE: &str = "strategies-user.txt";
+const USER_MAX: usize = 64;
+
+/// Every strategy: the built-in table, then the ones from `utils/strategies-user.txt`.
+///
+/// Operators change their filters every few weeks, and a working recipe usually appears in a forum
+/// post long before a release does. The file lets anyone try it at once, without a rebuild:
+///
+/// ```text
+/// # name | description | winws/nfqws arguments (the same ones the built-in table uses)
+/// my-hf | hostfake with ok.ru | --wf-tcp=443 --filter-tcp=443 --hostlist={LISTS}list-general.txt --dpi-desync=hostfakesplit --dpi-desync-hostfakesplit-mod=host=ok.ru --dpi-desync-fooling=ts
+/// ```
+///
+/// A user strategy is a bypass strategy (no WARP). Its name must be new. A bad line is skipped and
+/// reported on stderr once; the file is read once per run. The built-in engine still refuses what
+/// it cannot do (with the reason), `nfqws` on Linux judges the arguments itself.
+pub fn all() -> &'static [Profile] {
+    use std::sync::OnceLock;
+    static ALL: OnceLock<Vec<Profile>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut v: Vec<Profile> = PROFILES.to_vec();
+        #[cfg(not(test))]
+        if let Ok(l) = crate::paths::Layout::discover() {
+            if let Ok(text) = std::fs::read_to_string(l.utils.join(USER_FILE)) {
+                let (rows, errors) = parse_user(&text, &|n| v.iter().any(|p| p.name.eq_ignore_ascii_case(n)));
+                for e in errors {
+                    eprintln!("{USER_FILE}: {e}");
+                }
+                for (name, desc, args) in rows {
+                    // a few strings that live until the process ends: the table is `'static`
+                    let name: &'static str = Box::leak(name.into_boxed_str());
+                    let desc: &'static str = Box::leak(desc.into_boxed_str());
+                    let args: Vec<&'static str> = args.into_iter().map(|a| &*Box::leak(a.into_boxed_str())).collect();
+                    v.push(Profile { name, desc, classic: Some(Box::leak(args.into_boxed_slice())), lean: None });
+                }
+            }
+        }
+        v
+    })
+}
+
+/// Parses the user file: `(rows, errors)`. `taken(name)` says whether a name is already in use.
+pub fn parse_user(text: &str, taken: &dyn Fn(&str) -> bool) -> (Vec<(String, String, Vec<String>)>, Vec<String>) {
+    let (mut rows, mut errors): (Vec<(String, String, Vec<String>)>, Vec<String>) = (Vec::new(), Vec::new());
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = |m: &str| format!("line {}: {m}", i + 1);
+        if rows.len() >= USER_MAX {
+            errors.push(at(&format!("more than {USER_MAX} strategies, the rest is ignored")));
+            break;
+        }
+        let parts: Vec<&str> = line.splitn(3, '|').map(str::trim).collect();
+        let [name, desc, args] = parts[..] else {
+            errors.push(at("expected `name | description | arguments`"));
+            continue;
+        };
+        let name_ok = !name.is_empty() && name.len() <= 32 && name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !name_ok {
+            errors.push(at("the name is 1-32 letters, digits, `-` or `_`"));
+            continue;
+        }
+        if taken(name) || rows.iter().any(|(n, _, _): &(String, String, Vec<String>)| n.eq_ignore_ascii_case(name)) {
+            errors.push(at(&format!("the name `{name}` is already taken")));
+            continue;
+        }
+        let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
+        let shape_ok = !args.is_empty()
+            && args.len() <= 200
+            && args.iter().all(|a| a.starts_with("--") && a.len() <= 300 && a.chars().all(|c| c.is_ascii_graphic()));
+        if !shape_ok {
+            errors.push(at("arguments must be `--option` or `--option=value`, ASCII, without spaces inside a value"));
+            continue;
+        }
+        if !args.iter().any(|a| a.starts_with("--filter-tcp=") || a.starts_with("--filter-udp=")) {
+            errors.push(at("no --filter-tcp / --filter-udp: the strategy would select nothing"));
+            continue;
+        }
+        let desc = if desc.is_empty() { "user strategy".to_owned() } else { desc.chars().take(120).collect() };
+        rows.push((name.to_owned(), format!("{desc} (yours)"), args));
+    }
+    (rows, errors)
 }
 
 #[cfg(test)]
@@ -89,7 +178,7 @@ mod tests {
 
     #[test]
     fn table_is_complete() {
-        assert_eq!(PROFILES.len(), 9 + 50);
+        assert_eq!(PROFILES.len(), 9 + 58);
         assert!(find(DEFAULT_PROFILE).unwrap().is_dedicated_lean());
         assert!(find(DEFAULT_BYPASS).unwrap().is_bypass());
         assert!(find("BALANCED").is_some());
@@ -107,6 +196,26 @@ mod tests {
         }
         assert!(find("warp-esports-ttl").unwrap().lean.unwrap().contains(&"--dpi-desync-ttl=5"));
         assert!(find("warp-lowburst").unwrap().lean.unwrap().contains(&"--dpi-desync-fake-unknown-udp={BIN}stun.bin"));
+    }
+
+    #[test]
+    fn the_user_file_is_parsed_strictly() {
+        let taken = |n: &str| PROFILES.iter().any(|p| p.name == n);
+        let text = "# comment\n\nmy-hf | hostfake ok.ru | --wf-tcp=443 --filter-tcp=443 --dpi-desync=hostfakesplit --dpi-desync-hostfakesplit-mod=host=ok.ru\n\
+                    hostfake | taken | --filter-tcp=443 --dpi-desync=fake\n\
+                    bad name | x | --filter-tcp=443\n\
+                    no-args | x |\n\
+                    no-filter | x | --dpi-desync=fake\n\
+                    shell | x | --filter-tcp=443 ; rm -rf /\n\
+                    two-fields | only\n\
+                    my-hf | again | --filter-tcp=443\n";
+        let (rows, errors) = parse_user(text, &taken);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "my-hf");
+        assert!(rows[0].1.ends_with("(yours)"));
+        assert_eq!(rows[0].2.len(), 4);
+        assert_eq!(errors.len(), 7, "{errors:?}");
+        assert!(errors[0].starts_with("line 4"), "{errors:?}");
     }
 
     #[test]

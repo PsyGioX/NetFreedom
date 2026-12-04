@@ -36,12 +36,12 @@ use nf::uninstall;
 
 const HELP: &str = "\
 NetFreedom - an open, local, reversible way to reach the open Internet
-Games through Cloudflare WARP, or direct bypass of blocks (YouTube, Discord, Cloudflare sites).
+Full access through Cloudflare WARP (any site, Telegram, Instagram, WhatsApp, games), or direct bypass of blocks (YouTube, Discord, Cloudflare sites).
 Windows: built-in engine + WinDivert driver.  Linux: nfqws + nftables.
 
 USAGE
   netfreedom                          interactive menu
-  netfreedom start [options]          games: the engine protects the WARP handshake, WARP carries the traffic
+  netfreedom start [options]          WARP: the engine protects the WARP handshake, WARP carries all the traffic
   netfreedom start --bypass [options] no WARP: unblock sites, YouTube and Discord directly
   netfreedom tune [--bypass]          measure EVERY strategy on your connection and pick the best
   netfreedom stop                     emergency stop (WARP and the packet engine)
@@ -164,7 +164,7 @@ fn dispatch(args: &[String]) -> (i32, bool) {
         "list" => {
             let mut out = io::stdout().lock();
             let bin = Layout::discover().map(|l| l.bin).unwrap_or_default();
-            for p in profiles::PROFILES {
+            for p in profiles::all() {
                 let kind = if p.is_dedicated_lean() { "warp  " } else { "bypass" };
                 let b = nf::latency::of_profile(p, &bin).worst();
                 if writeln!(out, "{kind} {:<16} {:>7}  {}", p.name, nf::latency::fmt_bytes(b, false), p.desc).is_err() {
@@ -327,7 +327,7 @@ fn start(layout: &Layout, rest: &[String]) -> (i32, bool) {
     match StartArgs::parse(rest) {
         Ok(a) => {
             let headless = a.headless;
-            sys::set_title(if a.bypass { "NetFreedom: bypass" } else { "NetFreedom: games via WARP" });
+            sys::set_title(if a.bypass { "NetFreedom: bypass" } else { "NetFreedom: WARP" });
             let r = run::start(layout, a);
             if headless || r.is_err() || !session::is_active() {
                 return finish(r, false);
@@ -424,7 +424,7 @@ fn start_from_menu(layout: &Layout, args: &[&str]) {
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     match StartArgs::parse(&args) {
         Ok(a) => {
-            sys::set_title(if a.bypass { "NetFreedom: bypass" } else { "NetFreedom: games via WARP" });
+            sys::set_title(if a.bypass { "NetFreedom: bypass" } else { "NetFreedom: WARP" });
             if let Err(e) = run::start(layout, a) {
                 ui::error(&e);
             }
@@ -489,7 +489,9 @@ fn menu(layout: &Layout) -> (i32, bool) {
             menu_item("1", ui::tr("Остановить всё", "Stop everything"), ui::tr("отключить WARP и движок", "disconnect WARP and the engine"));
             menu_item("3", ui::tr("Проверить качество сейчас", "Check quality now"), ui::tr("сначала проверяет туннель", "proves the tunnel first"));
         } else {
-            menu_item("1", ui::tr("Игры через Cloudflare WARP", "Games via Cloudflare WARP"), ui::tr("меньше пинга и потерь", "lower ping and loss"));
+            menu_item("1", ui::tr("Полный доступ через WARP", "Full access via WARP"), ui::tr("Telegram, Instagram, WhatsApp, игры", "Telegram, Instagram, WhatsApp, games"));
+            // one dim line that says what the mode is for: a tunnel opens what is closed by IP address too
+            ui::say(&format!("      {}", ui::paint(ui::DIM, ui::tr("туннель Cloudflare открывает и то, что закрыто по IP-адресу", "a Cloudflare tunnel also opens what is blocked by IP address"))));
             menu_item("2", ui::tr("Разблокировка сайтов, YouTube, Discord", "Unblock sites, YouTube, Discord"), ui::tr("без WARP", "no WARP"));
             menu_item("3", ui::tr("Подобрать лучшую стратегию (tune)", "Find the best strategy (tune)"), ui::tr("замер на вашем соединении", "measured on your link"));
         }
@@ -525,7 +527,7 @@ fn menu(layout: &Layout) -> (i32, bool) {
             ('1', false) => start_from_menu(layout, &[]),
             ('2', false) => start_from_menu(layout, &["--bypass"]),
             ('3', false) => {
-                let bypass = ui::choice(ui::tr("Подбор для [G] игр через WARP или [B] обхода без WARP? ", "Tune for [G]ames via WARP or [B]ypass without WARP? "), "GB") == 'B';
+                let bypass = ui::choice(ui::tr("Подбор для [W] режима WARP (все сайты и игры) или [B] обхода без WARP? ", "Tune for [W]ARP mode (all sites and games) or [B]ypass without WARP? "), "WB") == 'B';
                 let a: Vec<String> = if bypass { vec!["--bypass".to_string()] } else { Vec::new() };
                 let _ = tune_cmd(layout, &a);
                 sys::set_title("NetFreedom");

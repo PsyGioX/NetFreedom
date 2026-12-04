@@ -75,6 +75,10 @@ pub fn burst(args: &[String], size_of: &dyn Fn(&str) -> Option<usize>) -> Burst 
         if !desync.split(',').any(|m| m == "fake") {
             continue; // splits and `hostfakesplit` re-cut the real packet, they add no fake of their own
         }
+        // the built-in engine drops QUIC on such a rule instead of faking it (nfqws still fakes)
+        if cfg!(windows) && seg.iter().any(|a| a == "--nf-quic=drop") {
+            continue;
+        }
         let repeats: usize = value(seg, "--dpi-desync-repeats").and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
         let masked = seg.iter().any(|a| a.starts_with("--nf-mask="));
         let udp = seg.iter().any(|a| a.starts_with("--filter-udp="));

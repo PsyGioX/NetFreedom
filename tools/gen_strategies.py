@@ -377,6 +377,39 @@ TECH.update({
 })
 MASKED.update({"mask-hf": MASK_RU, "mask-hostfake-ts": MASK_RU})
 
+# ------------------------------------------------------------------ the December 2026 wave (4.9)
+# What operators changed in autumn 2026 (Habr 1114822 and 1008164, ntc.party, Forbes on the 2.27 bn
+# RUB machine-learning filter), and what each new strategy answers:
+#   * names that pass the white list include ok.ru (measured: the same IP, SNI ok.ru, passes at
+#     once while another name stops after 16 KB), sberbank.ru and wildberries.ru are on every
+#     operator list: one more fake host each, the single factor of `hf-*`;
+#   * since 26.10 some operators cut a TLS ClientHello towards foreign addresses on 443. A filter
+#     that matches the record header or the SNI in ONE segment loses it when the hello is cut in
+#     many small pieces (the first piece is one byte, SNI cut in the middle): `hello-cut-*`;
+#   * UDP is cut first (QUIC silent since 05.10, UDP and TCP together since 10.11). A browser that
+#     waits for a QUIC handshake that never ends opens every page late: the `*-tcp` strategies do
+#     not forward QUIC to listed hosts at all, so the browser uses TCP at once (built-in engine;
+#     nfqws keeps sending fakes);
+#   * a machine-learning filter learns constant patterns: the masked strategies already make every
+#     fake different, and the cut positions of `hello-cut-b` are different from the usual `1,midsld`.
+TECH.update({
+    "hf-ok": HF("ok.ru"),
+    "hf-sber": HF("sberbank.ru"),
+    "hf-wb": HF("wildberries.ru"),
+    # the hello in five pieces and no fake packet at all: nothing for a fake ban to react to
+    "hello-cut-a": [
+        "--dpi-desync=multisplit", "--dpi-desync-split-pos=1,3,sniext+1,midsld",
+        "--dpi-desync-split-seqovl=2", f"--dpi-desync-split-seqovl-pattern={GOOGLE_TLS}",
+    ],
+    # the same cuts, but out of order and with a domestic fake in front (the family that won in tune)
+    "hello-cut-b": [
+        "--dpi-desync=fake,multidisorder", "--dpi-desync-split-pos=1,3,sniext+1,midsld",
+        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=4", MOD("ya.ru"),
+    ],
+})
+# strategies that do not forward QUIC to listed hosts (technique -> same name without the suffix)
+QUIC_OFF = {"hostfake-tcp", "mask-tcp", "hello-cut-tcp"}
+
 
 def quic(repeats, mask=None):
     return ["--dpi-desync=fake", f"--dpi-desync-repeats={repeats}", f"--dpi-desync-fake-quic={GOOGLE_QUIC}",
@@ -402,12 +435,12 @@ GOOGLEVIDEO_RULE = [
 ]
 
 
-def classic(tech, r_quic):
+def classic(tech, r_quic, quic_drop=False):
     """Port based capture: the strategy for sites, Discord, YouTube, Instagram, X and games."""
     t = TECH[tech]
     m = MASKED.get(tech)
     http = HTTP_RULE + ([MASK(m)] if m else [])
-    quic_ = lambda r: quic(r, m)
+    quic_ = lambda r: quic(r, m) + (["--nf-quic=drop"] if quic_drop else [])
     segs = [
         # QUIC (HTTP/3) to listed hosts
         ["--filter-udp=443", *HOSTS_GENERAL, *EXCLUDES, *quic_(r_quic)],
@@ -512,6 +545,9 @@ BYPASS = [
     ("hf-ozon", "like hostfake with the name ozon.ru (ts only, no md5sig)", "hf-ozon", 6),
     ("hf-rzd", "like hostfake with the name rzd.ru", "hf-rzd", 6),
     ("hf-dzen", "like hostfake with the name dzen.ru", "hf-dzen", 6),
+    ("hf-ok", "like hostfake with the name ok.ru (a name the white list lets through, Habr 2026)", "hf-ok", 6),
+    ("hf-sber", "like hostfake with the name sberbank.ru", "hf-sber", 6),
+    ("hf-wb", "like hostfake with the name wildberries.ru", "hf-wb", 6),
     ("hf-r3", "like hostfake with 3 repeats: a smaller burst per connection", "hf-r3", 3),
     ("hf-r8", "like hostfake with 8 repeats: for providers that need more noise", "hf-r8", 6),
     ("hf-plain-order", "like hostfake without altorder=1", "hf-plain-order", 6),
@@ -538,6 +574,12 @@ BYPASS = [
     ("syndata", "payload inside SYN + out-of-order segments (IPv4)", "syndata", 6),
     ("ttl", "fakes that expire before the server (auto TTL)", "ttl", 6),
     ("seqfake", "fake with a future sequence number", "seqfake", 11),
+    # December 2026: ClientHello cut towards foreign addresses, UDP/QUIC cut, learning filter
+    ("hello-cut-a", "ClientHello cut into five pieces, no fake packets (answer to the ClientHello cut on 443)", "hello-cut-a", 6),
+    ("hello-cut-b", "five out-of-order pieces + a domestic fake (ya.ru), ts", "hello-cut-b", 6),
+    ("hostfake-tcp", "hostfake, and QUIC to listed hosts is not forwarded: the browser uses TCP at once (UDP is cut)", "hostfake", 6),
+    ("mask-tcp", "mask, and QUIC to listed hosts is not forwarded (built-in engine drops it, nfqws fakes it)", "mask", 4),
+    ("hello-cut-tcp", "hello-cut-a, and QUIC to listed hosts is not forwarded", "hello-cut-a", 6),
     # the proven strategies of the original set, kept verbatim (Flowseal's ALT numbering)
     ("general", "original: overlapping split, 4pda pattern", "general", 6),
     ("alt", "original ALT: fake + fakedsplit, STUN + Google fakes", "alt", 6),
@@ -556,7 +598,7 @@ BYPASS = [
     ("fta-alt", "original FAKE TLS AUTO ALT: fakedsplit, future seq 2", "fta-alt", 6),
 ]
 for name, desc, tech, r in BYPASS:
-    STRATEGIES.append((name, desc, classic(tech, r), None))
+    STRATEGIES.append((name, desc, classic(tech, r, quic_drop=name in QUIC_OFF), None))
 
 # ------------------------------------------------------------------------------- emission
 

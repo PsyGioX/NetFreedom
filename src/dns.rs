@@ -1338,7 +1338,7 @@ fn set(layout: &Layout, args: &[String]) -> Result<(), String> {
     cfg.save(&layout.cfg).map_err(|e| format!("cannot save {}: {e}", layout.cfg.display()))?;
     ui::ok(&format!("DNS: {}", describe_saved(&cfg)));
     if choice != Choice::Off {
-        println!("{}", tr("Применяется при каждом запуске режима (игры через WARP или обход) и возвращается при остановке.", "Applied at every start (games via WARP or bypass) and put back when it stops."));
+        println!("{}", tr("Применяется при каждом запуске режима (режим WARP или обход) и возвращается при остановке.", "Applied at every start (WARP mode or bypass) and put back when it stops."));
     }
     Ok(())
 }

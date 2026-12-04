@@ -37,7 +37,7 @@ pub fn ago(secs: u64) -> String {
 
 fn mode_name(m: Mode) -> &'static str {
     match m {
-        Mode::Warp => tr("Игры через WARP", "Games via WARP"),
+        Mode::Warp => tr("Полный доступ через WARP", "Full access via WARP"),
         Mode::Bypass => tr("Обход блокировок", "Unblocking"),
     }
 }
@@ -61,7 +61,7 @@ pub fn burst_line(p: &Profile) -> Option<String> {
 fn scenario_rows(p: &Profile) -> Vec<String> {
     let mut v = Vec::new();
     let label = tr("Сценарий", "Scenario");
-    v.push(kv(label, &format!("{} {}", ui::accent_bold(p.name), paint(DIM, &format!("· {}", if p.is_dedicated_lean() { tr("игры через WARP", "games via WARP") } else { tr("обход без WARP", "bypass, no WARP") })))));
+    v.push(kv(label, &format!("{} {}", ui::accent_bold(p.name), paint(DIM, &format!("· {}", if p.is_dedicated_lean() { tr("доступ через WARP", "access via WARP") } else { tr("обход без WARP", "bypass, no WARP") })))));
     if let Some(b) = burst_line(p) {
         v.push(kv(tr("Нагрузка", "Burst"), &b));
     }

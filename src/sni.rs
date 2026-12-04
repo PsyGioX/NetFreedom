@@ -317,9 +317,12 @@ pub fn transfer(host: &str, ip: Ipv4Addr, secs: u64) -> Result<(u64, f64), (u64,
     }
 }
 
-/// Was a download cut in the ~16 KB band that TSPU uses?
+/// Was a download cut in the band that TSPU uses? The first reports said ~16 KB (real 14-25 KB);
+/// from August 2026 admins also see 6-7 KB on some operators and hosters, and the figure moves from
+/// network to network, so the band is wide on purpose: a download that stops dead after a good
+/// handshake somewhere between 4 and 32 KB is the same cut-off, whatever the exact number.
 pub fn is_cut(bytes: u64) -> bool {
-    (12_000..=24_000).contains(&bytes)
+    (4_000..=32_000).contains(&bytes)
 }
 
 pub struct Report {
@@ -415,10 +418,10 @@ pub fn print(r: &Report) {
     }
     let (mark, text): (&str, String) = match &r.verdict {
         Verdict::Open => ("OK", tr("не заблокирован: рукопожатие и загрузка проходят", "not blocked: handshake and download work").into()),
-        Verdict::Throttled(b) => ("SNI", format!("{} {b} {}", tr("рукопожатие проходит, но соединение обрывается после", "the handshake works, but the connection is cut after"), tr("байт (лимит ~16 КБ): режут по SNI/IP", "bytes (~16 KB limit): SNI/IP throttling"))),
+        Verdict::Throttled(b) => ("SNI", format!("{} {b} {}", tr("рукопожатие проходит, но соединение обрывается после", "the handshake works, but the connection is cut after"), tr("байт (порог плавает от 6 до 25 КБ): режут по SNI/IP", "bytes (the limit moves between 6 and 25 KB): SNI/IP throttling"))),
         Verdict::SniBlocked(x) => ("SNI", format!("{} ({})", tr("ограничен по SNI: тот же адрес отвечает на другое имя, на это нет", "restricted by SNI: the same address answers another name, not this one"), x.word())),
         Verdict::Whitelist => ("SNI", tr("пропускаются только отдельные имена (режим белого списка): поможет подмена SNI", "only some names pass (white-list regime): a fake SNI may help").into()),
-        Verdict::AddressBlocked => ("IP", tr("ни одно имя не проходит: блокировка по адресу или отпечатку TLS; стратегии не помогут", "no name gets through: address or TLS-fingerprint block; strategies cannot help").into()),
+        Verdict::AddressBlocked => ("IP", tr("ни одно имя не проходит: блокировка по адресу или отпечатку TLS, либо обрыв ClientHello на 443 (с конца октября 2026 у части операторов); чаще стратегии не помогут", "no name gets through: address or TLS-fingerprint block, or a ClientHello cut on 443 (since late Oct 2026 at some operators); strategies usually cannot help").into()),
         Verdict::DnsPoisoned(bad, good) => ("DNS", format!("{} {bad}, {} {good}", tr("DNS подменён: система отдаёт", "DNS is poisoned: the system returns"), tr("а настоящий адрес", "the real address is"))),
         Verdict::DnsBlocked => ("DNS", tr("системный DNS не отдаёт адрес, DoH отдаёт: DNS заблокирован", "the system DNS returns nothing, DoH does: DNS is blocked").into()),
         Verdict::NoConnection => ("IP", tr("нет TCP-соединения с адресом (блокировка по IP или узел выключен)", "no TCP connection to the address (IP block, or the host is down)").into()),
@@ -432,7 +435,8 @@ pub fn print(r: &Report) {
     match &r.verdict {
         Verdict::DnsPoisoned(..) | Verdict::DnsBlocked => println!("     {}", tr("Исправление: `netfreedom dns set cloudflare` (шифрованный DNS), затем проверьте снова.", "Fix: `netfreedom dns set cloudflare` (encrypted DNS), then check again.")),
         v if v.fixable() => println!("     {}", tr("Обход без WARP: `netfreedom sni <сайт> --fix`", "Bypass without WARP: `netfreedom sni <site> --fix`")),
-        Verdict::AddressBlocked | Verdict::NoConnection => println!("     {}", tr("Нужен другой маршрут (WARP, VPN, прокси): пакетные стратегии здесь бессильны.", "A different route is needed (WARP, VPN, proxy): packet strategies cannot help here.")),
+        Verdict::NoConnection => println!("     {}", tr("Нужен другой маршрут (WARP, VPN, прокси): пакетные стратегии здесь бессильны.", "A different route is needed (WARP, VPN, proxy): packet strategies cannot help here.")),
+        Verdict::AddressBlocked => println!("     {}", tr("Самый надёжный маршрут: режим WARP. Если подозреваете обрыв ClientHello, одна проверка: `netfreedom start --bypass --strategy hello-cut-a`.", "The most reliable route: WARP mode. If you suspect a ClientHello cut, one check: `netfreedom start --bypass --strategy hello-cut-a`.")),
         _ => {}
     }
 }
@@ -581,6 +585,8 @@ mod tests {
         assert_eq!(list_entry("www.com"), "www.com");
         assert_eq!(list_entry("m.example.com"), "m.example.com");
         assert!(is_cut(16_384) && !is_cut(300_000) && !is_cut(0));
+        assert!(is_cut(6_500) && is_cut(25_000), "the 6-7 KB variant seen since August 2026 and the 14-25 KB band");
+        assert!(!is_cut(1_200) && !is_cut(40_000), "a reset in the handshake or a normal page is not the cut-off");
     }
 
     #[test]

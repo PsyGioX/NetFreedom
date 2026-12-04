@@ -470,7 +470,7 @@ pub fn doctor(layout: &Layout) -> Result<(), String> {
     check(web::curl_available(), "curl is available (tune --bypass)", "curl was not found: `tune --bypass` needs it");
     match Warp::locate() {
         Some(_) => check(true, "Cloudflare WARP is installed", ""),
-        None => println!("      Cloudflare WARP is not installed (only needed for games via WARP: `netfreedom install-warp`)"),
+        None => println!("      Cloudflare WARP is not installed (only needed for WARP mode: `netfreedom install-warp`)"),
     }
     for (proc_name, advice) in CONFLICTS {
         if sys::is_running(proc_name) && !(proc_name == "nfqws" && backend::engine_running()) {
