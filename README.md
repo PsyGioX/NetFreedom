@@ -15,7 +15,7 @@
 ![NetFreedom — интерфейс утилиты](https://raw.githubusercontent.com/PsyGioX/NetFreedom/main/screenshot_netfreedom.png)
 
 <p align="center">
-  <b><a href="https://netfreedom.netlify.app/">Сайт</a></b> &nbsp;·&nbsp;
+  <b><a href="https://netfreedom-website.vercel.app/">Сайт</a></b> &nbsp;·&nbsp;
   <a href="#-быстрый-старт">Быстрый старт</a> &nbsp;·&nbsp;
   <a href="#-как-это-работает">Как это работает</a> &nbsp;·&nbsp;
   <a href="#-как-помочь-проекту">Как помочь</a> &nbsp;·&nbsp;
