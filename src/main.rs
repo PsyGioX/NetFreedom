@@ -55,7 +55,15 @@ USAGE
   netfreedom ipset [none|any|loaded]  switch the address filter (no argument: show it)
   netfreedom fakes [list|set ..]      show / change the fake packets (discord, game)
   netfreedom discord-clean            clear the Discord cache (fixes stuck voice / updates)
-  netfreedom autostart <on|off|status> run at logon (Windows task) / boot (systemd)
+  netfreedom autostart <on|off|status|run>  run at logon (Windows task) / boot (systemd);
+                                      on [--bypass] [--strategy <n>] [--delay <s>] (default delay 15 s), run = start it now
+  netfreedom lists [show|add|exclude|remove <site>...]  your own site lists: bypass applied / NOT applied
+  netfreedom flushdns                 clear the system DNS cache
+  netfreedom hosts                    custom hosts-file entries (a common reason why a site stays closed)
+  netfreedom trace                    where your traffic exits: WARP or direct, data centre, country
+  netfreedom services                 does YouTube, Discord, Cloudflare ... open right now
+  netfreedom report                   write utils/netfreedom-report.txt for an issue (no IP, no user name)
+  netfreedom reset-settings           forget the remembered strategies, ports, DNS and game server
   netfreedom install-warp             how to install Cloudflare WARP on this system
   netfreedom verify                   check the package against SHA256SUMS.txt, show this program's SHA-256
   netfreedom about                    the philosophy of the project
@@ -69,6 +77,7 @@ START OPTIONS
       --bypass           no WARP
       --dns <name>       encrypted DNS for this session: cloudflare, google, quad9, auto (fastest) or off; remembered
       --headless         no prompts, run until stopped (used by autostart)
+      --delay <s>        with --headless: wait this many seconds first (0-600); it also waits for the network
       --no-probe         skip the quick check after start
   -v, --verbose          print the engine command line
 
@@ -122,7 +131,10 @@ fn main() {
             (101, true)
         }
     };
-    if pause || code != 0 {
+    // a scheduled task has a console of its own: waiting for Enter there would hang it for ever
+    // and the task scheduler would never see the failure (and never retry)
+    let headless = args.iter().any(|a| a == "--headless");
+    if !headless && (pause || code != 0) {
         ui::pause_if_own_console();
     }
     sys::console_restore();
@@ -178,6 +190,9 @@ fn dispatch(args: &[String]) -> (i32, bool) {
             (0, true)
         }
         "sni" => sni_cmd(args, rest),
+        "hosts" => finish(nf::tools::hosts_check(), true),
+        "trace" => finish(nf::tools::trace_now(), true),
+        "services" => finish(nf::tools::services_now(), true),
         "install-warp" => {
             install_warp();
             (0, true)
@@ -199,7 +214,7 @@ fn dispatch(args: &[String]) -> (i32, bool) {
                 }
             }
         }
-        "start" | "stop" | "tune" | "uninstall" | "doctor" | "ipset" | "lists" | "fakes" | "discord-clean" | "autostart" | "" => {
+        "start" | "stop" | "tune" | "uninstall" | "doctor" | "ipset" | "lists" | "fakes" | "discord-clean" | "autostart" | "flushdns" | "report" | "reset-settings" | "" => {
             if !sys::is_elevated() {
                 if sys::relaunch_elevated(args) {
                     return (0, false);
@@ -244,6 +259,10 @@ fn dispatch(args: &[String]) -> (i32, bool) {
                 "fakes" => finish(maint::fakes(&layout, rest), true),
                 "discord-clean" => finish(maint::discord_clean(), true),
                 "autostart" => finish(maint::autostart(rest), true),
+                "lists" => finish(nf::tools::lists(&layout, rest), true),
+                "flushdns" => finish(nf::tools::flush_dns(), true),
+                "report" => finish(nf::tools::report(&layout), true),
+                "reset-settings" => finish(nf::tools::reset_settings(&layout), true),
                 _ => menu(&layout),
             }
         }
@@ -503,7 +522,7 @@ fn menu(layout: &Layout) -> (i32, bool) {
         menu_item("5", ui::tr("IP игрового сервера", "Game server IP"), &current_target(layout));
         menu_item("D", ui::tr("DNS (шифрованный)", "DNS (encrypted)"), &dns_hint(layout));
         menu_item("B", ui::tr("Нагрузка на соединение", "Uplink burst"), &burst_hint(layout));
-        menu_item("7", ui::tr("Инструменты: списки, ipset, Discord, автозапуск", "Tools: lists, ipset, Discord, autostart"), "");
+        menu_item("7", ui::tr("Инструменты: свои сайты, DNS, автозапуск, отчёт", "Tools: my sites, DNS, autostart, report"), "");
         ui::say(&ui::section(ui::tr("ПОМОЩЬ", "HELP"), ui::PANEL_W));
         menu_item("8", ui::tr("Как установить Cloudflare WARP", "How to install Cloudflare WARP"), "");
         menu_item("9", ui::tr("О проекте", "About"), "");
@@ -527,7 +546,7 @@ fn menu(layout: &Layout) -> (i32, bool) {
             ('1', false) => start_from_menu(layout, &[]),
             ('2', false) => start_from_menu(layout, &["--bypass"]),
             ('3', false) => {
-                let bypass = ui::choice(ui::tr("Подбор для [W] режима WARP (все сайты и игры) или [B] обхода без WARP? ", "Tune for [W]ARP mode (all sites and games) or [B]ypass without WARP? "), "WB") == 'B';
+                let bypass = ui::choice(ui::tr("Подбор для [W] полного доступа через WARP или [B] обхода без WARP? ", "Tune for [W] full access via WARP or [B]ypass without WARP? "), "WB") == 'B';
                 let a: Vec<String> = if bypass { vec!["--bypass".to_string()] } else { Vec::new() };
                 let _ = tune_cmd(layout, &a);
                 sys::set_title("NetFreedom");
@@ -563,10 +582,7 @@ fn menu(layout: &Layout) -> (i32, bool) {
                 let _ = maint::doctor(layout);
                 pause_back();
             }
-            ('7', _) => {
-                tools_menu(layout);
-                pause_back();
-            }
+            ('7', _) => tools_menu(layout),
             ('8', _) => {
                 install_warp();
                 pause_back();
@@ -688,34 +704,124 @@ fn dns_menu(layout: &Layout) {
     }
 }
 
-fn tools_menu(layout: &Layout) {
-    println!("\n  1. Address filter (ipset): show / change");
-    println!("  2. Clear the Discord cache");
-    println!("  3. Fake packets: show");
-    println!("  4. Autostart: show / enable / disable");
-    println!("  0. Back\n");
-    let r = match ui::choice("Select: ", "12340") {
-        '1' => {
-            let _ = maint::ipset(layout, None);
-            let a = ui::ask("Change to none / any / loaded (Enter = keep)", "");
-            if a.is_empty() { Ok(()) } else { maint::ipset(layout, Some(&a)) }
-        }
-        '2' => maint::discord_clean(),
-        '3' => maint::fakes(layout, &[]),
-        '4' => {
-            let _ = maint::autostart(&[]);
-            match ui::choice("[E]nable (bypass or WARP, last used strategy), [D]isable, [B]ack: ", "EDB") {
-                'E' => {
-                    let bypass = ui::choice("Autostart [G]ames via WARP or [B]ypass without WARP? ", "GB") == 'B';
-                    maint::autostart(&if bypass { vec!["on".to_string(), "--bypass".into()] } else { vec!["on".to_string()] })
-                }
-                'D' => maint::autostart(&["off".to_string()]),
-                _ => Ok(()),
+fn pause_tools() {
+    print!("\n{}", ui::tr("Нажмите Enter, чтобы вернуться к инструментам…", "Press Enter to return to the tools..."));
+    ui::read_line();
+}
+
+/// `[A]dd` / `[E]xclude` / `[R]emove` a site of your own list (the command is `netfreedom lists`).
+fn lists_menu(layout: &Layout) -> Result<(), String> {
+    nf::tools::lists(layout, &[])?;
+    let sub = match ui::choice(ui::tr("\n[A] добавить сайт в обход, [E] добавить в исключения, [R] убрать, [B] назад: ", "\n[A] add a site to the bypass, [E] add to exceptions, [R] remove, [B] back: "), "AERB") {
+        'A' => "add",
+        'E' => "exclude",
+        'R' => "remove",
+        _ => return Ok(()),
+    };
+    let sites = ui::ask(ui::tr("Сайт или несколько через пробел (например example.com)", "Site, or several separated by spaces (for example example.com)"), "");
+    if sites.trim().is_empty() {
+        return Ok(());
+    }
+    let mut a = vec![sub.to_owned()];
+    a.extend(sites.split_whitespace().map(str::to_owned));
+    nf::tools::lists(layout, &a)
+}
+
+/// Guided autostart: mode, strategy, delay; the same thing as `netfreedom autostart on ...`.
+fn autostart_menu(layout: &Layout) -> Result<(), String> {
+    maint::print_autostart_status();
+    match ui::choice(ui::tr("\n[E] включить / изменить, [D] выключить, [R] запустить сейчас, [B] назад: ", "\n[E] enable / change, [D] disable, [R] start it now, [B] back: "), "EDRB") {
+        'D' => maint::autostart(&["off".to_string()]),
+        'R' => maint::autostart(&["run".to_string()]),
+        'E' => {
+            let bypass = ui::choice(ui::tr("Режим: [W] полный доступ через WARP или [B] обход без WARP? ", "Mode: [W] full access via WARP or [B]ypass without WARP? "), "WB") == 'B';
+            let mut a = vec!["on".to_string()];
+            if bypass {
+                a.push("--bypass".into());
             }
+            let cfg = Config::load_with_legacy(&layout.cfg, &layout.cfg_legacy);
+            let last = if bypass { cfg.bypass } else { cfg.profile };
+            let last = if last.is_empty() { if bypass { profiles::DEFAULT_BYPASS } else { profiles::DEFAULT_PROFILE }.to_owned() } else { last };
+            loop {
+                let prompt = format!("{} {last}, {}", ui::tr("Стратегия (Enter = последняя использованная:", "Strategy (Enter = the last one used:"), ui::tr("? = список)", "? = list)"));
+                let name = ui::ask(&prompt, "");
+                if name.trim() == "?" {
+                    for p in profiles::all().iter().filter(|p| !bypass || p.is_bypass()) {
+                        println!("  {:<18} {}", p.name, ui::clip(p.desc, 52));
+                    }
+                    continue;
+                }
+                if !name.trim().is_empty() {
+                    match profiles::find(&name) {
+                        Some(p) if !bypass || p.is_bypass() => {
+                            a.push("--strategy".into());
+                            a.push(p.name.to_owned());
+                        }
+                        Some(_) => {
+                            ui::error(ui::tr("эта стратегия защищает только рукопожатие WARP; для обхода без WARP выберите другую (? = список)", "this strategy only protects the WARP handshake; pick another one for a bypass without WARP (? = list)"));
+                            continue;
+                        }
+                        None => {
+                            ui::error(ui::tr("такой стратегии нет (? = список)", "no such strategy (? = list)"));
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
+            let d = ui::ask(ui::tr("Задержка после входа в систему, секунд (0-600)", "Delay after logon, seconds (0-600)"), &maint::DEFAULT_AUTOSTART_DELAY.to_string());
+            a.push("--delay".into());
+            a.push(d.trim().to_owned());
+            maint::autostart(&a)?;
+            if cfg!(windows) && ui::yes_no(ui::tr("Запустить сейчас, не дожидаясь следующего входа?", "Start it now, without waiting for the next logon?")) {
+                maint::autostart(&["run".to_string()])?;
+            }
+            Ok(())
         }
         _ => Ok(()),
-    };
-    if let Err(e) = r {
-        ui::error(&e);
+    }
+}
+
+fn tools_menu(layout: &Layout) {
+    loop {
+        ui::clear();
+        ui::say(&ui::section(ui::tr("СПИСКИ И ФИЛЬТРЫ", "LISTS AND FILTERS"), ui::PANEL_W));
+        menu_item("1", ui::tr("Мои сайты и исключения", "My sites and exceptions"), ui::tr("добавить, убрать, показать", "add, remove, show"));
+        menu_item("2", ui::tr("Фильтр адресов (ipset)", "Address filter (ipset)"), ui::tr("показать / изменить", "show / change"));
+        menu_item("3", ui::tr("Фейк-пакеты", "Fake packets"), ui::tr("показать", "show"));
+        ui::say(&ui::section(ui::tr("СЕТЬ", "NETWORK"), ui::PANEL_W));
+        menu_item("4", ui::tr("Очистить кэш DNS", "Clear the DNS cache"), ui::tr("если сайт «не найден» после смены DNS", "when a site is \"not found\" after a DNS change"));
+        menu_item("5", ui::tr("Что открывается прямо сейчас", "What opens right now"), "YouTube, Discord, Cloudflare...");
+        menu_item("6", ui::tr("Куда выходит трафик", "Where the traffic exits"), ui::tr("WARP или напрямую, страна", "WARP or direct, country"));
+        menu_item("7", ui::tr("Проверить файл hosts", "Check the hosts file"), ui::tr("посторонние записи", "custom entries"));
+        ui::say(&ui::section(ui::tr("ПРОГРАММА", "PROGRAM"), ui::PANEL_W));
+        menu_item("8", ui::tr("Автозапуск", "Autostart"), ui::tr("режим, стратегия, задержка", "mode, strategy, delay"));
+        menu_item("9", ui::tr("Очистить кэш Discord", "Clear the Discord cache"), ui::tr("если застрял голос или обновление", "stuck voice or update"));
+        menu_item("R", ui::tr("Отчёт для issue", "Report for an issue"), ui::tr("файл без IP и имени пользователя", "a file without IP and user name"));
+        menu_item("X", ui::tr("Сбросить настройки", "Reset the settings"), ui::tr("стратегии, порты, DNS, сервер", "strategies, ports, DNS, server"));
+        menu_item("0", ui::tr("Назад", "Back"), "");
+        println!();
+        let r = match ui::choice(ui::tr("Выбор: ", "Select: "), "123456789RX0") {
+            '1' => lists_menu(layout),
+            '2' => {
+                let _ = maint::ipset(layout, None);
+                let a = ui::ask(ui::tr("Сменить на none / any / loaded (Enter = оставить)", "Change to none / any / loaded (Enter = keep)"), "");
+                if a.is_empty() { Ok(()) } else { maint::ipset(layout, Some(&a)) }
+            }
+            '3' => maint::fakes(layout, &[]),
+            '4' => nf::tools::flush_dns(),
+            '5' => nf::tools::services_now(),
+            '6' => nf::tools::trace_now(),
+            '7' => nf::tools::hosts_check(),
+            '8' => autostart_menu(layout),
+            '9' => maint::discord_clean(),
+            'R' => nf::tools::report(layout),
+            'X' => nf::tools::reset_settings(layout),
+            _ => return,
+        };
+        if let Err(e) = r {
+            ui::error(&e);
+        }
+        pause_tools();
     }
 }

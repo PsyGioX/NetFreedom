@@ -51,6 +51,7 @@ pub mod stats;
 pub mod supervisor;
 pub mod tcp;
 pub mod tls;
+pub mod tools;
 pub mod tune;
 pub mod ui;
 pub mod util;

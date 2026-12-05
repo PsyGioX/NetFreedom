@@ -52,6 +52,9 @@ pub struct StartArgs {
     pub dns: Option<String>,
     /// `lean` / `full`: fakes in front of a new game flow (see `capture::set_full_fakes`); remembered.
     pub burst: Option<String>,
+    /// Headless only (autostart): seconds to wait before starting, so that the system, the network
+    /// and the WARP service have finished booting. 0-600.
+    pub delay: Option<u32>,
 }
 
 impl StartArgs {
@@ -87,6 +90,13 @@ impl StartArgs {
                         return Err("--burst must be lean or full".into());
                     }
                     a.burst = Some(v);
+                }
+                "--delay" => {
+                    let d: u32 = value("--delay")?.parse().map_err(|_| "--delay must be a number of seconds (0-600)")?;
+                    if d > MAX_DELAY_SECS {
+                        return Err("--delay must be a number of seconds (0-600)".into());
+                    }
+                    a.delay = Some(d);
                 }
                 "--verbose" | "-v" => a.verbose = true,
                 // 2.x switches: the choice is now implied by the strategy itself
@@ -477,8 +487,72 @@ fn remember_dns(cfg: &mut Config, a: &StartArgs) {
     }
 }
 
+/// Longest `--delay` that is accepted.
+pub const MAX_DELAY_SECS: u32 = 600;
+/// How long a headless start waits for the network before it tries anyway.
+const NET_WAIT_SECS: u64 = 120;
+
+/// Does this connect error mean "there is no network (yet)", as opposed to "the network is there,
+/// this one address is filtered"? A refused or reset connection and a timeout both prove a route.
+pub fn means_no_network(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(e.kind(), K::NetworkUnreachable | K::HostUnreachable | K::NetworkDown | K::AddrNotAvailable)
+}
+
+/// One round: is there a route to the Internet? Three well-known resolvers, so that one filtered
+/// address does not look like "no network".
+fn network_up_once() -> bool {
+    use std::net::{SocketAddr, TcpStream};
+    let addrs: [SocketAddr; 3] = [([1, 1, 1, 1], 443).into(), ([8, 8, 8, 8], 443).into(), ([9, 9, 9, 9], 443).into()];
+    addrs.iter().any(|a| match TcpStream::connect_timeout(a, Duration::from_millis(1500)) {
+        Ok(_) => true,
+        Err(e) => !means_no_network(&e),
+    })
+}
+
+/// Sleeps for `d`, waking up early when the process is asked to stop.
+fn sleep_interruptible(d: Duration) {
+    let t0 = Instant::now();
+    while t0.elapsed() < d && !sys::interrupted() {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Headless start (autostart, service): the delay first, then wait for the network. A logon task
+/// that fires before Wi-Fi is up must not fail and leave the person without a bypass.
+/// Returns false when a stop was requested meanwhile.
+fn headless_prelude(delay: u32) -> bool {
+    sys::set_graceful(true);
+    if delay > 0 {
+        println!("{} {delay} {}", tr("Автозапуск: жду", "Autostart: waiting"), tr("с перед стартом…", "s before starting..."));
+        sleep_interruptible(Duration::from_secs(u64::from(delay)));
+    }
+    let t0 = Instant::now();
+    let mut told = false;
+    while !sys::interrupted() && t0.elapsed() < Duration::from_secs(NET_WAIT_SECS) {
+        if network_up_once() {
+            if told {
+                println!("{} {:.0} {}", tr("Сеть появилась через", "The network is up after"), t0.elapsed().as_secs_f32(), tr("с.", "s."));
+            }
+            return true;
+        }
+        if !told {
+            println!("{}", tr("Жду сеть…", "Waiting for the network..."));
+            told = true;
+        }
+        sleep_interruptible(Duration::from_secs(2));
+    }
+    !sys::interrupted()
+}
+
 /// Starts the session and returns (the menu takes over). Headless: runs until stopped.
 pub fn start(layout: &Layout, a: StartArgs) -> Result<(), String> {
+    if a.headless && !headless_prelude(a.delay.unwrap_or(0)) {
+        return Ok(()); // told to stop while waiting: nothing was started, nothing to undo
+    }
+    if a.headless {
+        sys::set_graceful(false); // while the session starts, a stop request must clean up as usual
+    }
     if a.bypass {
         return start_bypass(layout, a);
     }
@@ -663,34 +737,37 @@ fn start_bypass(layout: &Layout, a: StartArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// `netfreedom stop` - emergency stop.
+/// `netfreedom stop` - emergency stop: puts back what a session (or a crashed one) changed.
 pub fn stop() {
     session::end();
     session::set_warp_owned(false);
-    if let Some(w) = Warp::locate() {
-        let (ok, out) = w.disconnect();
-        if ok {
-            ui::ok("Cloudflare WARP disconnected");
-        } else if !out.is_empty() {
-            ui::warn(&out);
+    match Warp::locate() {
+        Some(w) => {
+            let (ok, out) = w.disconnect();
+            if ok {
+                ui::ok(tr("Cloudflare WARP отключён", "Cloudflare WARP disconnected"));
+            } else if !out.is_empty() {
+                ui::warn(&out);
+            }
+            w.close_app();
         }
-        w.close_app();
+        None => ui::skip(tr("Cloudflare WARP не установлен", "Cloudflare WARP is not installed")),
     }
     for (name, r) in backend::stop_all() {
         match r {
-            Outcome::Done => ui::ok(&format!("{name} stopped / removed")),
-            Outcome::Absent => ui::skip(&format!("{name}: nothing to remove")),
+            Outcome::Done => ui::ok(&format!("{name}: {}", tr("остановлен / удалён", "stopped / removed"))),
+            Outcome::Absent => ui::skip(&format!("{name}: {}", tr("нечего останавливать", "nothing to stop"))),
             Outcome::Failed(e) => ui::warn(&format!("{name}: {e}")),
         }
     }
     if let Ok(l) = Layout::discover() {
         match crate::dns::restore(&l) {
-            Ok(true) => ui::ok("DNS restored"),
+            Ok(true) => ui::ok(tr("DNS системы возвращён как был", "The system's DNS is back as it was")),
             Ok(false) => {}
             Err(e) => ui::warn(&format!("DNS: {e}")),
         }
     }
-    println!("Done: WARP disconnected, the packet engine stopped.");
+    println!("{}", tr("Готово: WARP отключён, пакетный движок остановлен.", "Done: WARP disconnected, the packet engine stopped."));
 }
 
 #[cfg(test)]
@@ -710,6 +787,27 @@ mod tests {
         assert!(StartArgs::parse(&s(&["--lean", "--classic", "-p", "warp"])).is_ok());
         assert!(StartArgs::parse(&s(&["--mode", "9"])).is_err());
         assert!(StartArgs::parse(&s(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn delay_argument_is_validated() {
+        assert_eq!(StartArgs::parse(&s(&["--headless", "--delay", "30"])).unwrap().delay, Some(30));
+        assert_eq!(StartArgs::parse(&s(&["--delay", "0"])).unwrap().delay, Some(0));
+        assert!(StartArgs::parse(&s(&["--delay", "601"])).is_err());
+        assert!(StartArgs::parse(&s(&["--delay", "-5"])).is_err());
+        assert!(StartArgs::parse(&s(&["--delay", "soon"])).is_err());
+        assert!(StartArgs::parse(&s(&["--delay"])).is_err());
+    }
+
+    #[test]
+    fn only_a_missing_route_means_no_network() {
+        use std::io::{Error, ErrorKind as K};
+        assert!(means_no_network(&Error::from(K::NetworkUnreachable)));
+        assert!(means_no_network(&Error::from(K::HostUnreachable)));
+        // refused, reset or timed out: a route exists, the address is just filtered or closed
+        for k in [K::ConnectionRefused, K::ConnectionReset, K::TimedOut] {
+            assert!(!means_no_network(&Error::from(k)), "{k:?}");
+        }
     }
 
     #[test]

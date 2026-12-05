@@ -25,20 +25,14 @@ use crate::sys::{self, Removal};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// `zapret` is a service of installs made by older versions; it is removed if it is still there.
-pub const SERVICES: [&str; 3] = ["zapret", "WinDivert", "WinDivert14"];
+/// The WinDivert driver service that the built-in engine registers.
+pub const SERVICES: [&str; 1] = ["WinDivert"];
 
-/// Stops the in-process engine and deletes the WinDivert driver services (and, for installs made
-/// by older versions, the `zapret` service and a leftover `winws.exe`).
+/// Stops the in-process engine and deletes the WinDivert driver service.
 pub fn remove_services() -> Vec<(&'static str, Removal)> {
     crate::native::stop(); // the engine holds a WinDivert handle
     crate::native::stop_other_instances(); // ... and so does the engine of another NetFreedom process
-    let mut out = Vec::with_capacity(SERVICES.len());
-    out.push(("zapret", sys::service_remove("zapret")));
-    sys::kill_by_name("winws.exe");
-    out.push(("WinDivert", sys::service_remove("WinDivert")));
-    out.push(("WinDivert14", sys::service_remove("WinDivert14")));
-    out
+    SERVICES.iter().map(|n| (*n, sys::service_remove(n))).collect()
 }
 
 /// The `ts` fooling edits the TCP timestamp option, so Windows must put one into its packets.

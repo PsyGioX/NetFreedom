@@ -249,10 +249,6 @@ pub fn stop_all() -> Vec<(String, Outcome)> {
         .map(|nft| Command::new(nft).args(["delete", "table", "inet", TABLE]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
         .unwrap_or(false);
     out.push((format!("nft table {TABLE}"), if had_table { Outcome::Done } else { Outcome::Absent }));
-    // a table left behind by the 2.x launcher (it was called zapret_warp) must not outlive an upgrade
-    if let Ok(nft) = nft_bin() {
-        let _ = Command::new(nft).args(["delete", "table", "inet", "zapret_warp"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
     // 2. our own child (reaps it), then any stray nfqws
     let mut stopped = false;
     if let Some(mut c) = CHILD.lock().ok().and_then(|mut g| g.take()) {

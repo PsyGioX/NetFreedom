@@ -1,0 +1,13 @@
+# NetFreedom: свои стратегии обхода (без пересборки программы) / your own bypass strategies.
+#
+# Одна строка на стратегию / one line per strategy:
+#   имя | описание | аргументы     name | description | arguments
+# Строки с # пропускаются. Файл читается при запуске. Подробности: README, раздел «Свои стратегии».
+# Lines starting with # are ignored. The file is read at start. Details: README.
+#
+# Имя: 1-32 символа (латиница, цифры, - и _), не совпадает со встроенными.
+# Пример (уберите # в начале, чтобы включить) / example (remove the leading # to enable):
+#
+# my-hf | hostfake with ok.ru | --wf-tcp=443 --filter-tcp=443 --hostlist={LISTS}list-general.txt --dpi-desync=hostfakesplit --dpi-desync-hostfakesplit-mod=host=ok.ru --dpi-desync-fooling=ts
+#
+# Запуск / run:  netfreedom start --bypass --strategy my-hf

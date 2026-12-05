@@ -21,7 +21,7 @@
 
 use std::fs;
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::paths::Layout;
@@ -36,7 +36,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const DEFENDER_PS: &str = r#"
 try {
-    $full = [System.IO.Path]::GetFullPath($env:ZW_ROOT).TrimEnd('\')
+    $full = [System.IO.Path]::GetFullPath($env:NF_ROOT).TrimEnd('\')
     $pref = Get-MpPreference
     $removed = 0
     foreach ($e in @($pref.ExclusionPath)) {
@@ -89,7 +89,7 @@ pub(crate) fn folder_problem(root: &Path) -> Option<String> {
 }
 
 fn run_powershell_script(body: &str, root: &Path) {
-    let file = std::env::temp_dir().join(format!("zw-cleanup-{}.ps1", std::process::id()));
+    let file = std::env::temp_dir().join(format!("nf-cleanup-{}.ps1", std::process::id()));
     if fs::write(&file, body).is_err() {
         ui::skip("cannot write a temporary script, Defender exclusions not checked");
         return;
@@ -97,7 +97,7 @@ fn run_powershell_script(body: &str, root: &Path) {
     let _ = Command::new(crate::util::system_tool("powershell"))
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&file)
-        .env("ZW_ROOT", root)
+        .env("NF_ROOT", root)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .status();
@@ -126,35 +126,6 @@ fn uninstall_warp() -> i32 {
     }
 }
 
-fn hosts_report() {
-    let hosts: PathBuf = PathBuf::from(env_path("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\drivers\\etc\\hosts");
-    let Ok(text) = fs::read_to_string(&hosts) else {
-        ui::skip("hosts file not found");
-        return;
-    };
-    let custom: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter(|l| {
-            let mut it = l.split_whitespace();
-            !(it.next().is_some() && it.next().is_some_and(|h| h.eq_ignore_ascii_case("localhost")) && it.next().is_none())
-        })
-        .collect();
-    if custom.is_empty() {
-        ui::ok("hosts has no custom entries");
-        return;
-    }
-    println!("  [INFO] hosts has {} custom entries. This package never edits hosts; if you pasted entries from a zapret repository, remove them manually:", custom.len());
-    for l in custom.iter().take(15) {
-        println!("         {l}");
-    }
-    if custom.len() > 15 {
-        println!("         ... and {} more", custom.len() - 15);
-    }
-    println!("         File: {}", hosts.display());
-}
-
 /// Deletes `root` from a detached process after this one has exited (the exe lives inside it).
 fn schedule_folder_removal(root: &Path) -> bool {
     let p = root.display().to_string();
@@ -174,22 +145,24 @@ fn schedule_folder_removal(root: &Path) -> bool {
 
 pub fn run(layout: &Layout) -> Result<(), String> {
     let root = layout.root.clone();
+    let tr = ui::tr;
     println!("================================================================");
-    println!("  FULL UNINSTALL / CLEANUP of netfreedom");
+    println!("  {}", tr("ПОЛНОЕ УДАЛЕНИЕ NetFreedom", "FULL UNINSTALL of NetFreedom"));
     println!("================================================================\n");
-    println!("This will:");
-    println!("  - disconnect Cloudflare WARP and close its window");
-    println!("  - stop a leftover winws.exe from older versions");
-    println!("  - remove services zapret, WinDivert, WinDivert14 and their registry keys");
-    println!("  - remove temporary leftovers and Defender exclusions for this folder");
-    println!("  - list custom hosts-file entries for manual review (hosts is NOT edited)\n");
-    println!("Folder: {}\n", root.display());
-    println!("  1. Clean the system, keep this folder");
-    println!("  2. Clean the system AND delete this folder");
-    println!("  3. Cancel");
-    let mut del_folder = match ui::choice("Select 1-3: ", "123") {
+    println!("{}", tr("Будет сделано:", "This will:"));
+    println!("  - {}", tr("отключён Cloudflare WARP и закрыто его окно", "disconnect Cloudflare WARP and close its window"));
+    println!("  - {}", tr("убран автозапуск (задача входа) и остановлен движок", "remove the autostart task and stop the engine"));
+    println!("  - {}", tr("удалены служба драйвера WinDivert и её ключи реестра", "remove the WinDivert driver service and its registry key"));
+    println!("  - {}", tr("возвращён DNS системы и убраны исключения Defender для этой папки", "restore the system's DNS and remove the Defender exclusions for this folder"));
+    println!("  - {}\n", tr("по желанию: возвращены TCP timestamps, удалён сам Cloudflare WARP", "if you wish: restore TCP timestamps, uninstall Cloudflare WARP itself"));
+    println!("{}: {}\n", tr("Папка", "Folder"), root.display());
+    println!("  1. {}", tr("Очистить систему, папку оставить", "Clean the system, keep this folder"));
+    println!("  2. {}", tr("Очистить систему И удалить эту папку", "Clean the system AND delete this folder"));
+    println!("  3. {}", tr("Отмена", "Cancel"));
+    let cancelled = || println!("\n{}", tr("Отменено. Ничего не изменено.", "Cancelled. Nothing was changed."));
+    let mut del_folder = match ui::choice(tr("Выбор 1-3: ", "Select 1-3: "), "123") {
         '3' => {
-            println!("\nCancelled. Nothing was changed.");
+            cancelled();
             return Ok(());
         }
         '2' => true,
@@ -197,138 +170,126 @@ pub fn run(layout: &Layout) -> Result<(), String> {
     };
     if del_folder {
         if let Some(reason) = folder_problem(&root) {
-            ui::warn(&format!("The folder will NOT be deleted automatically: {reason}"));
-            println!("Continuing with system cleanup only.");
+            ui::warn(&format!("{}: {reason}", tr("Папка НЕ будет удалена автоматически", "The folder will NOT be deleted automatically")));
+            println!("{}", tr("Продолжаю только с очисткой системы.", "Continuing with system cleanup only."));
             del_folder = false;
         }
     }
 
     println!();
-    let rm_warp = ui::yes_no("Also UNINSTALL Cloudflare WARP itself?");
-    println!("\nNetFreedom turns TCP timestamps on (the `ts` fooling needs them). The Windows default is off.");
-    let revert_ts = ui::yes_no("Set TCP timestamps back to the Windows default?");
+    let rm_warp = ui::yes_no(tr("Удалить ещё и сам Cloudflare WARP?", "Also UNINSTALL Cloudflare WARP itself?"));
+    println!("\n{}", tr("NetFreedom включает TCP timestamps (их требует приём `ts`). В Windows по умолчанию они выключены.", "NetFreedom turns TCP timestamps on (the `ts` fooling needs them). The Windows default is off."));
+    let revert_ts = ui::yes_no(tr("Вернуть TCP timestamps к значению Windows по умолчанию?", "Set TCP timestamps back to the Windows default?"));
 
     println!();
     if del_folder {
-        println!("The folder above and everything inside it will be PERMANENTLY deleted.");
-        print!("Type DELETE to confirm: ");
+        println!("{}", tr("Папка выше и всё внутри неё будут УДАЛЕНЫ БЕЗ ВОЗВРАТА.", "The folder above and everything inside it will be PERMANENTLY deleted."));
+        print!("{}", tr("Введите DELETE для подтверждения: ", "Type DELETE to confirm: "));
         if !ui::read_line().eq_ignore_ascii_case("DELETE") {
-            println!("\nCancelled. Nothing was changed.");
+            cancelled();
             return Ok(());
         }
-    } else if !ui::yes_no("Start cleanup?") {
-        println!("\nCancelled. Nothing was changed.");
+    } else if !ui::yes_no(tr("Начать очистку?", "Start cleanup?")) {
+        cancelled();
         return Ok(());
     }
 
-    match crate::dns::restore(layout) {
-        Ok(true) => ui::ok("DNS restored to the settings from before NetFreedom"),
-        Ok(false) => {}
-        Err(e) => ui::warn(&format!("DNS: {e}")),
-    }
-    println!("\n[1/8] Cloudflare WARP");
+    println!("\n[1/6] {}", tr("Cloudflare WARP", "Cloudflare WARP"));
     match Warp::locate() {
         Some(w) => {
             w.disconnect();
-            ui::ok("disconnect command sent");
+            ui::ok(tr("команда отключения отправлена", "disconnect command sent"));
         }
-        None => ui::skip("warp-cli not found"),
+        None => ui::skip(tr("warp-cli не найден", "warp-cli not found")),
     }
     crate::warp::kill_app();
 
-    println!("[2/8] leftover winws process (older versions)");
-    if sys::kill_by_name("winws.exe") > 0 {
-        ui::ok("winws.exe stopped");
+    println!("[2/6] {}", tr("Автозапуск, движок и драйвер WinDivert", "Autostart, engine and the WinDivert driver"));
+    if crate::maint::autostart_installed() {
+        crate::maint::disable_autostart();
+        ui::ok(tr("задача автозапуска удалена", "autostart task removed"));
     } else {
-        ui::skip("winws.exe is not running");
+        ui::skip(tr("автозапуск не был включён", "autostart was not enabled"));
     }
-
-    println!("[3/8] Services");
-    crate::maint::disable_autostart(); // the logon task, if autostart was enabled
     for (name, r) in windivert::remove_services() {
         match r {
-            Removal::Removed => ui::ok(&format!("{name} removed")),
-            Removal::NotInstalled => ui::skip(&format!("{name} is not registered")),
-            Removal::Failed(e) => ui::warn(&format!("{name}: error {e}")),
+            Removal::Removed => ui::ok(&format!("{name} {}", tr("удалена", "removed"))),
+            Removal::NotInstalled => ui::skip(&format!("{name} {}", tr("не зарегистрирована", "is not registered"))),
+            Removal::Failed(e) => ui::warn(&format!("{name}: {} {e}", tr("ошибка", "error"))),
         }
     }
-
-    println!("[4/8] Registry leftovers");
     for name in windivert::SERVICES {
         match sys::delete_service_key(name) {
             KeyDelete::Absent => {}
-            KeyDelete::Deleted => ui::ok(&format!("{name} key deleted")),
-            KeyDelete::Failed(_) => ui::warn(&format!("{name} key is locked until restart")),
+            KeyDelete::Deleted => ui::ok(&format!("{name}: {}", tr("ключ реестра удалён", "registry key deleted"))),
+            KeyDelete::Failed(_) => ui::warn(&format!("{name}: {}", tr("ключ занят до перезагрузки", "the key is locked until restart"))),
         }
     }
 
-    println!("[5/8] Temporary files and Defender exclusions");
-    let tmp = std::env::temp_dir();
-    let _ = fs::remove_file(tmp.join("zapret_hosts.txt"));
-    if let Ok(rd) = fs::read_dir(&tmp) {
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-            if n.starts_with("windivert") && n.ends_with(".sys") {
-                let _ = fs::remove_file(e.path());
-            }
-        }
+    println!("[3/6] {}", tr("DNS", "DNS"));
+    match crate::dns::restore(layout) {
+        Ok(true) => ui::ok(tr("DNS возвращён к настройкам до NetFreedom", "DNS restored to the settings from before NetFreedom")),
+        Ok(false) => ui::skip(tr("NetFreedom DNS не менял", "NetFreedom had not changed DNS")),
+        Err(e) => ui::warn(&format!("DNS: {e}")),
     }
-    ui::ok("temp leftovers removed");
+
+    println!("[4/6] {}", tr("Исключения Defender", "Defender exclusions"));
     run_powershell_script(DEFENDER_PS, &root);
 
-    println!("[6/8] TCP timestamps");
+    println!("[5/6] {}", tr("TCP timestamps", "TCP timestamps"));
     if revert_ts {
         if windivert::disable_tcp_timestamps() {
-            ui::ok("TCP timestamps set to the Windows default");
+            ui::ok(tr("TCP timestamps возвращены к значению Windows", "TCP timestamps set to the Windows default"));
         } else {
-            ui::warn("could not change TCP timestamps");
+            ui::warn(tr("не удалось изменить TCP timestamps", "could not change TCP timestamps"));
         }
     } else {
-        ui::skip("skipped by choice");
+        ui::skip(tr("пропущено по вашему выбору", "skipped by choice"));
     }
 
-    println!("[7/8] Cloudflare WARP uninstall");
+    println!("[6/6] {}", tr("Удаление Cloudflare WARP", "Cloudflare WARP uninstall"));
     if rm_warp {
         match uninstall_warp() {
-            0 => ui::ok("Cloudflare WARP uninstalled"),
-            10 => ui::ok("Cloudflare WARP uninstalled, restart Windows to finish"),
+            0 => ui::ok(tr("Cloudflare WARP удалён", "Cloudflare WARP uninstalled")),
+            10 => ui::ok(tr("Cloudflare WARP удалён, перезагрузите Windows для завершения", "Cloudflare WARP uninstalled, restart Windows to finish")),
             _ => {}
         }
     } else {
-        ui::skip("skipped by choice, WARP stays installed");
+        ui::skip(tr("пропущено по вашему выбору, WARP остаётся", "skipped by choice, WARP stays installed"));
     }
 
-    println!("[8/8] hosts file");
-    hosts_report();
-
-    println!("\n---------------- Verification ----------------");
+    println!("\n---------------- {} ----------------", tr("Проверка", "Verification"));
     let mut problems = 0;
-    if sys::is_running("winws.exe") {
-        ui::warn("winws.exe is still running");
-        problems += 1;
-    }
     for name in windivert::SERVICES {
         if sys::service_state(name) != sys::SvcState::NotInstalled {
-            ui::warn(&format!("service {name} is still registered"));
+            ui::warn(&format!("{} {name} {}", tr("служба", "service"), tr("всё ещё зарегистрирована", "is still registered")));
             problems += 1;
         }
     }
+    if crate::maint::autostart_installed() {
+        ui::warn(tr("задача автозапуска всё ещё есть", "the autostart task is still there"));
+        problems += 1;
+    }
+    if crate::dns::is_applied() {
+        ui::warn(tr("DNS NetFreedom всё ещё применён", "NetFreedom's DNS is still applied"));
+        problems += 1;
+    }
     if problems == 0 {
-        ui::ok("no zapret processes or services left");
+        ui::ok(tr("следов NetFreedom в системе не осталось", "no trace of NetFreedom is left in the system"));
     } else {
-        println!("  Restart Windows to finish removing the items above.");
+        println!("  {}", tr("Перезагрузите Windows, чтобы закончить удаление перечисленного.", "Restart Windows to finish removing the items above."));
     }
 
     if del_folder {
         println!();
         if schedule_folder_removal(&root) {
-            println!("  The folder will be removed a few seconds after this window closes.");
+            println!("  {}", tr("Папка будет удалена через несколько секунд после закрытия этого окна.", "The folder will be removed a few seconds after this window closes."));
         } else {
-            println!("  Delete the folder manually: {}", root.display());
+            println!("  {}: {}", tr("Удалите папку вручную", "Delete the folder manually"), root.display());
             return Err("could not schedule folder removal".into());
         }
     } else {
-        println!("\nCleanup finished. You can delete this folder manually.");
+        println!("\n{}", tr("Очистка завершена. Папку можно удалить вручную.", "Cleanup finished. You can delete this folder manually."));
     }
     Ok(())
 }

@@ -329,6 +329,174 @@ fn user_profile_roots() -> Vec<String> {
     v
 }
 
+/// Seconds the autostart waits before it starts: the system, the network and the WARP service
+/// need a moment after logon or boot (the engine also waits for the network by itself).
+pub const DEFAULT_AUTOSTART_DELAY: u32 = 15;
+
+/// Splits a command line the way [`quote`] writes it: spaces separate, double quotes group.
+pub fn split_args(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut in_q, mut has) = (Vec::new(), String::new(), false, false);
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' if in_q && it.peek() == Some(&'"') => {
+                cur.push('"');
+                it.next();
+            }
+            '"' => {
+                in_q = !in_q;
+                has = true;
+            }
+            c if c.is_whitespace() && !in_q => {
+                if has || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    has = false;
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if has || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The arguments that the autostart entry stores. They are checked NOW: a typo that is found at
+/// boot is a typo that silently leaves the person without a bypass. The default delay is added.
+pub fn autostart_args(args: &[String]) -> Result<Vec<String>, String> {
+    let a = crate::run::StartArgs::parse(args)?;
+    if let Some(name) = &a.profile {
+        let p = crate::profiles::find(name).ok_or_else(|| format!("unknown strategy \"{name}\" (see `netfreedom list`)"))?;
+        if a.bypass && !p.is_bypass() {
+            return Err(format!("\"{}\" only protects the WARP handshake; for autostart without WARP pick a bypass strategy (see `netfreedom list`)", p.name));
+        }
+    }
+    let mut v = args.to_vec();
+    if a.delay.is_none() {
+        v.push("--delay".into());
+        v.push(DEFAULT_AUTOSTART_DELAY.to_string());
+    }
+    Ok(v)
+}
+
+/// What an existing autostart entry does, read back from its stored arguments.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AutostartInfo {
+    pub installed: bool,
+    /// `true`: bypass without WARP; `false`: full access through WARP.
+    pub bypass: bool,
+    /// `None`: the last strategy that was used or tuned.
+    pub strategy: Option<String>,
+    pub delay: Option<u32>,
+    /// A NetFreedom engine is running right now (started by the entry or by hand).
+    pub running: bool,
+}
+
+/// `args`: what follows the program name in the stored command (`start --headless ...`).
+pub fn info_from_args(args: &[String]) -> AutostartInfo {
+    let rest: Vec<String> = args.iter().skip_while(|a| a.as_str() == "start").cloned().collect();
+    match crate::run::StartArgs::parse(&rest) {
+        Ok(a) => AutostartInfo { installed: true, bypass: a.bypass, strategy: a.profile, delay: a.delay, running: false },
+        Err(_) => AutostartInfo { installed: true, ..AutostartInfo::default() },
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+}
+
+#[cfg_attr(unix, allow(dead_code))] // read back from the Windows task only
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// Text between `<tag>` and `</tag>` (first occurrence).
+pub fn xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let from = xml.find(&open)? + open.len();
+    let to = xml[from..].find(&format!("</{tag}>"))? + from;
+    Some(&xml[from..to])
+}
+
+/// The `/DELAY` value of `schtasks` (`mmmm:ss`).
+pub fn schtasks_delay(secs: u32) -> String {
+    format!("{:04}:{:02}", secs / 60, secs % 60)
+}
+
+/// The Windows logon task as XML. `schtasks /SC ONLOGON` cannot say any of this, and its defaults
+/// are wrong for a tool that must keep running: it does not start on battery power (laptops!),
+/// stops when the battery is used, ends after 72 hours and runs at below-normal priority.
+/// Here: starts and keeps running on battery, no time limit, normal priority, restarts up to
+/// 5 times a minute apart if it fails (WARP not ready yet), never runs twice.
+pub fn task_xml(exe: &str, start_args: &[String], user: &str, delay_secs: u32) -> String {
+    // split by hand: the path is a Windows path, whatever system this runs (and is tested) on
+    let dir = exe.rfind(['\\', '/']).map(|i| exe[..i].to_owned()).unwrap_or_default();
+    let args = autostart_command(exe, start_args);
+    let args = args.strip_prefix(&quote(exe)).unwrap_or(&args).trim_start().to_owned();
+    let user = xml_escape(user);
+    let delay = if delay_secs > 0 { format!("\n      <Delay>PT{delay_secs}S</Delay>") } else { String::new() };
+    let workdir = if dir.is_empty() { String::new() } else { format!("\n      <WorkingDirectory>{}</WorkingDirectory>", xml_escape(&dir)) };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>NetFreedom: starts at logon (https://github.com/PsyGioX/NetFreedom). Remove with: netfreedom autostart off</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>{delay}
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>5</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe}</Command>
+      <Arguments>{args}</Arguments>{workdir}
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        exe = xml_escape(exe),
+        args = xml_escape(&args),
+    )
+}
+
+/// `schtasks /XML` wants UTF-16 with a byte order mark.
+pub fn utf16le_with_bom(s: &str) -> Vec<u8> {
+    let mut v = vec![0xFF, 0xFE];
+    for u in s.encode_utf16() {
+        v.extend_from_slice(&u.to_le_bytes());
+    }
+    v
+}
+
 /// Command line that the autostart entry runs.
 pub fn autostart_command(exe: &str, start_args: &[String]) -> String {
     let mut parts = vec![quote(exe), "start".to_owned(), "--headless".to_owned()];
@@ -336,10 +504,11 @@ pub fn autostart_command(exe: &str, start_args: &[String]) -> String {
     parts.join(" ")
 }
 
-/// systemd unit text (Linux).
+/// systemd unit text (Linux). Starts after the network and the WARP daemon, is retried a few times
+/// when it fails (WARP not ready yet) and gives up after 5 failures in 5 minutes instead of looping.
 pub fn systemd_unit(exe: &str, start_args: &[String]) -> String {
     format!(
-        "[Unit]\nDescription=NetFreedom\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={}\nExecStopPost={} stop\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n",
+        "[Unit]\nDescription=NetFreedom\nDocumentation=https://github.com/PsyGioX/NetFreedom\nAfter=network-online.target warp-svc.service\nWants=network-online.target\nStartLimitIntervalSec=300\nStartLimitBurst=5\n\n[Service]\nType=simple\nExecStart={}\nExecStopPost={} stop\nRestart=on-failure\nRestartSec=10\nTimeoutStopSec=30\n\n[Install]\nWantedBy=multi-user.target\n",
         autostart_command(exe, start_args),
         quote(exe)
     )
@@ -361,6 +530,32 @@ fn run_quiet(prog: &str, args: &[&str]) -> bool {
     c.status().is_ok_and(|s| s.success())
 }
 
+/// Output of a command (stdout), or None when it could not run or failed.
+#[cfg_attr(unix, allow(dead_code))]
+fn run_capture(prog: &str, args: &[&str]) -> Option<String> {
+    let mut c = Command::new(crate::util::system_tool(prog));
+    c.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    let out = c.output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Is there an autostart entry (the logon task / the systemd unit)?
+pub fn autostart_installed() -> bool {
+    #[cfg(windows)]
+    {
+        run_quiet("schtasks", &["/Query", "/TN", TASK])
+    }
+    #[cfg(unix)]
+    {
+        Path::new(UNIT_PATH).exists()
+    }
+}
+
 /// Removes the autostart entry if there is one (also used by the uninstaller). Silent.
 pub fn disable_autostart() {
     #[cfg(windows)]
@@ -373,12 +568,81 @@ pub fn disable_autostart() {
     }
 }
 
+/// Reads the entry back: is it there, what does it start.
+pub fn autostart_info() -> AutostartInfo {
+    #[cfg(windows)]
+    let stored: Option<Vec<String>> = run_capture("schtasks", &["/Query", "/TN", TASK, "/XML"])
+        .map(|x| xml_tag(&x, "Arguments").map(|a| split_args(&xml_unescape(a))).unwrap_or_default());
+    #[cfg(unix)]
+    let stored: Option<Vec<String>> = fs::read_to_string(UNIT_PATH).ok().map(|t| {
+        t.lines().find_map(|l| l.strip_prefix("ExecStart=")).map(|c| split_args(c).into_iter().skip(1).collect()).unwrap_or_default()
+    });
+    let mut info = stored.map(|a| info_from_args(&a)).unwrap_or_default();
+    info.running = backend::engine_running();
+    info
+}
+
+/// Prints what the autostart does, or that it is off.
+pub fn print_autostart_status() {
+    let i = autostart_info();
+    let on = ui::tr("ВКЛЮЧЁН", "ON");
+    let off = ui::tr("выключен", "off");
+    println!("{}: {}", ui::tr("Автозапуск", "Autostart"), if i.installed { on } else { off });
+    if i.installed {
+        println!("  {}  {}", ui::tr("Режим:     ", "Mode:      "), if i.bypass { ui::tr("обход без WARP", "bypass, no WARP") } else { ui::tr("полный доступ через WARP", "full access via WARP") });
+        println!("  {}  {}", ui::tr("Стратегия: ", "Strategy:  "), i.strategy.as_deref().unwrap_or(ui::tr("последняя использованная", "the last one used or tuned")));
+        println!("  {}  {}", ui::tr("Задержка:  ", "Delay:     "), i.delay.map_or_else(|| ui::tr("нет", "none").to_owned(), |d| format!("{d} {}", ui::tr("с после входа", "s after logon"))));
+    }
+    println!("  {}  {}", ui::tr("Сейчас:    ", "Now:       "), if i.running { ui::tr("движок работает", "the engine is running") } else { ui::tr("движок не запущен", "the engine is not running") });
+    println!("{}", ui::tr("Включить: netfreedom autostart on [--bypass] [--strategy <имя>] [--delay <с>]   Выключить: netfreedom autostart off   Проверить сразу: netfreedom autostart run", "Enable: netfreedom autostart on [--bypass] [--strategy <name>] [--delay <s>]   Disable: netfreedom autostart off   Try it now: netfreedom autostart run"));
+}
+
+#[cfg(windows)]
+fn create_task(exe: &str, start_args: &[String]) -> Result<(), String> {
+    let delay = crate::run::StartArgs::parse(start_args).ok().and_then(|a| a.delay).unwrap_or(0);
+    // 1. the full task (battery, no time limit, normal priority, retries); the XML sits in the
+    //    program folder, which only administrators can write to at this point
+    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+        (Ok(d), Ok(u)) if !u.is_empty() => if d.is_empty() { u } else { format!("{d}\\{u}") },
+        _ => String::new(),
+    };
+    if !user.is_empty() {
+        let dir = Path::new(exe).parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+        let file = dir.join(format!("utils\\nf-task-{}.xml", std::process::id()));
+        let _ = fs::create_dir_all(dir.join("utils"));
+        if fs::write(&file, utf16le_with_bom(&task_xml(exe, start_args, &user, delay))).is_ok() {
+            let file_s = file.to_string_lossy().into_owned();
+            let ok = run_quiet("schtasks", &["/Create", "/TN", TASK, "/XML", file_s.as_str(), "/F"]);
+            let _ = fs::remove_file(&file);
+            if ok {
+                return Ok(());
+            }
+        }
+    }
+    // 2. plain task: no battery or priority settings, but it starts at logon with a delay
+    let cmd = autostart_command(exe, start_args);
+    let mut a = vec!["/Create", "/TN", TASK, "/TR", cmd.as_str(), "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"];
+    let d = schtasks_delay(delay);
+    if delay > 0 {
+        a.extend(["/DELAY", d.as_str()]);
+    }
+    if run_quiet("schtasks", &a) { Ok(()) } else { Err("schtasks refused to create the task (run as administrator)".into()) }
+}
+
 pub fn autostart(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
     let exe = exe.strip_prefix(r"\\?\").unwrap_or(&exe).to_owned();
     match args.first().map(String::as_str) {
         Some("on") => {
-            let start_args = &args[1..];
+            let start_args = autostart_args(&args[1..])?;
+            let bypass = start_args.iter().any(|a| a == "--bypass");
+            if !bypass && Warp::locate().is_none() {
+                return Err(ui::tr(
+                    "автозапуск НЕ включён: Cloudflare WARP не установлен. Установите его (`netfreedom install-warp`) или включите автозапуск обхода: `netfreedom autostart on --bypass`",
+                    "autostart was NOT enabled: Cloudflare WARP is not installed. Install it (`netfreedom install-warp`) or enable the bypass autostart: `netfreedom autostart on --bypass`",
+                )
+                .into());
+            }
             #[cfg(windows)]
             {
                 match autostart_place(&exe, &crate::util::program_files_dirs(), &user_profile_roots()) {
@@ -386,41 +650,58 @@ pub fn autostart(args: &[String]) -> Result<(), String> {
                     AutostartPlace::Refused(why) => return Err(format!("autostart was NOT enabled: {why}")),
                     AutostartPlace::NeedsLock => {
                         lock_install_folder(&exe).map_err(|e| format!("autostart was NOT enabled: {e}"))?;
-                        ui::ok("The NetFreedom folder can now be changed only by administrators (so that nobody can swap netfreedom.exe or WinDivert.dll).");
-                        ui::warn("Editing the list files and netfreedom.cfg now needs an administrator (e.g. Notepad run as administrator). The folder must stay where no ordinary user can rename it (not under a user folder).");
+                        ui::ok(ui::tr("Папку NetFreedom теперь могут менять только администраторы (чтобы никто не подменил netfreedom.exe и WinDivert.dll).", "The NetFreedom folder can now be changed only by administrators (so that nobody can swap netfreedom.exe or WinDivert.dll)."));
+                        ui::warn(ui::tr("Править списки и netfreedom.cfg теперь нужно от администратора (например, Блокнот от имени администратора). Папка должна лежать там, где обычный пользователь не может её переименовать (не в пользовательских папках).", "Editing the list files and netfreedom.cfg now needs an administrator (e.g. Notepad run as administrator). The folder must stay where no ordinary user can rename it (not under a user folder)."));
                     }
                 }
-                let cmd = autostart_command(&exe, start_args);
-                if !run_quiet("schtasks", &["/Create", "/TN", TASK, "/TR", &cmd, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"]) {
-                    return Err("schtasks refused to create the task (run as administrator)".into());
-                }
+                create_task(&exe, &start_args)?;
             }
             #[cfg(unix)]
             {
-                fs::write(UNIT_PATH, systemd_unit(&exe, start_args)).map_err(|e| format!("cannot write {UNIT_PATH}: {e}"))?;
+                fs::write(UNIT_PATH, systemd_unit(&exe, &start_args)).map_err(|e| format!("cannot write {UNIT_PATH}: {e}"))?;
                 run_quiet("systemctl", &["daemon-reload"]);
-                if !run_quiet("systemctl", &["enable", "--now", "netfreedom.service"]) {
+                // `--now` would start a second engine next to the one that is running at the moment
+                // and the unit would fight it in a restart loop
+                let now = !backend::engine_running();
+                let ok = if now { run_quiet("systemctl", &["enable", "--now", "netfreedom.service"]) } else { run_quiet("systemctl", &["enable", "netfreedom.service"]) };
+                if !ok {
                     return Err("systemctl could not enable the service".into());
                 }
+                if !now {
+                    ui::skip(ui::tr("Сейчас уже работает сессия: служба запустится при следующей загрузке.", "A session is running right now: the service starts at the next boot."));
+                }
             }
-            ui::ok("Autostart enabled. Without --strategy it uses the last strategy you ran or tuned.");
+            ui::ok(ui::tr("Автозапуск включён. Без --strategy берётся последняя стратегия, которую вы запускали или подбирали.", "Autostart enabled. Without --strategy it uses the last strategy you ran or tuned."));
             Ok(())
         }
         Some("off") => {
             disable_autostart();
-            ui::ok("Autostart disabled.");
+            ui::ok(ui::tr("Автозапуск выключен. Если движок работает сейчас, остановите его: netfreedom stop", "Autostart disabled. If the engine is running now, stop it with: netfreedom stop"));
             Ok(())
+        }
+        Some("run") => {
+            if !autostart_installed() {
+                return Err(ui::tr("автозапуск не включён: `netfreedom autostart on`", "autostart is not enabled: `netfreedom autostart on`").into());
+            }
+            if backend::engine_running() {
+                return Err(ui::tr("движок уже работает: остановите текущую сессию (`netfreedom stop`), потом повторите", "the engine is already running: stop the current session (`netfreedom stop`) and try again").into());
+            }
+            #[cfg(windows)]
+            let started = run_quiet("schtasks", &["/Run", "/TN", TASK]);
+            #[cfg(unix)]
+            let started = run_quiet("systemctl", &["start", "netfreedom.service"]);
+            if started {
+                ui::ok(ui::tr("Запущено так же, как при входе в систему. Состояние: netfreedom autostart status", "Started the way it starts at logon. State: netfreedom autostart status"));
+                Ok(())
+            } else {
+                Err(ui::tr("не удалось запустить запись автозапуска", "could not start the autostart entry").into())
+            }
         }
         None | Some("status") => {
-            #[cfg(windows)]
-            let on = run_quiet("schtasks", &["/Query", "/TN", TASK]);
-            #[cfg(unix)]
-            let on = Path::new(UNIT_PATH).exists();
-            println!("Autostart: {}", if on { "enabled" } else { "disabled" });
-            println!("Enable with: netfreedom autostart on [--bypass] [--strategy <name>]");
+            print_autostart_status();
             Ok(())
         }
-        _ => Err("use: netfreedom autostart <on [start options] | off | status>".into()),
+        _ => Err("use: netfreedom autostart <on [start options] | off | status | run>".into()),
     }
 }
 
@@ -527,6 +808,10 @@ mod tests {
         }
     }
 
+    fn sv(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
     #[test]
     fn autostart_text() {
         let args = vec!["--bypass".to_string(), "--strategy".into(), "split".into()];
@@ -534,6 +819,86 @@ mod tests {
         let u = systemd_unit("/usr/local/bin/netfreedom", &[]);
         assert!(u.contains("ExecStart=/usr/local/bin/netfreedom start --headless\n"));
         assert!(u.contains("ExecStopPost=/usr/local/bin/netfreedom stop"));
+        // after the network and the WARP daemon, and a failing start does not loop for ever
+        assert!(u.contains("After=network-online.target warp-svc.service"));
+        assert!(u.contains("Wants=network-online.target"));
+        assert!(u.contains("StartLimitBurst=5") && u.contains("Restart=on-failure"));
+    }
+
+    #[test]
+    fn autostart_arguments_are_checked_now_and_get_a_delay() {
+        assert_eq!(autostart_args(&sv(&["--bypass"])).unwrap(), sv(&["--bypass", "--delay", "15"]));
+        // an explicit delay is kept, also 0
+        assert_eq!(autostart_args(&sv(&["--delay", "0"])).unwrap(), sv(&["--delay", "0"]));
+        // a typo must fail while the person is looking, not at the next boot
+        assert!(autostart_args(&sv(&["--bypas"])).is_err());
+        assert!(autostart_args(&sv(&["--strategy", "no-such-strategy"])).is_err());
+        assert!(autostart_args(&sv(&["--delay", "9999"])).is_err());
+        // a WARP-only strategy cannot be the autostart of the bypass
+        assert!(autostart_args(&sv(&["--bypass", "--strategy", "warp"])).is_err());
+        assert!(autostart_args(&sv(&["--strategy", "warp"])).is_ok());
+    }
+
+    #[test]
+    fn command_lines_round_trip() {
+        let args = sv(&["--strategy", "general (ALT5)", "--delay", "20"]);
+        let line = autostart_command("C:\\Program Files\\NetFreedom\\netfreedom.exe", &args);
+        let parts = split_args(&line);
+        assert_eq!(parts[0], "C:\\Program Files\\NetFreedom\\netfreedom.exe");
+        assert_eq!(&parts[1..], ["start", "--headless", "--strategy", "general (ALT5)", "--delay", "20"]);
+        assert_eq!(split_args("  a   b  "), ["a", "b"]);
+        assert_eq!(split_args("\"\" x"), ["", "x"], "an empty quoted argument stays");
+        assert!(split_args("").is_empty());
+    }
+
+    #[test]
+    fn stored_entry_is_read_back() {
+        let i = info_from_args(&sv(&["start", "--headless", "--bypass", "--strategy", "split", "--delay", "30"]));
+        assert_eq!(i, AutostartInfo { installed: true, bypass: true, strategy: Some("split".into()), delay: Some(30), running: false });
+        let i = info_from_args(&sv(&["start", "--headless"]));
+        assert!(i.installed && !i.bypass && i.strategy.is_none() && i.delay.is_none());
+        // an entry nobody can read is still reported as installed
+        assert!(info_from_args(&sv(&["start", "--nonsense"])).installed);
+    }
+
+    #[test]
+    fn task_xml_keeps_running_on_battery_without_a_time_limit() {
+        let args = sv(&["--bypass", "--strategy", "general (ALT5) & co", "--delay", "15"]);
+        let x = task_xml("C:\\Program Files\\NetFreedom\\netfreedom.exe", &args, "PC\\Ann <1>", 15);
+        for must in [
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+            "<RunLevel>HighestAvailable</RunLevel>",
+            "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+            "<Delay>PT15S</Delay>",
+            "<Count>5</Count>",
+            "<Priority>4</Priority>",
+            "<Command>C:\\Program Files\\NetFreedom\\netfreedom.exe</Command>",
+            "<WorkingDirectory>C:\\Program Files\\NetFreedom</WorkingDirectory>",
+        ] {
+            assert!(x.contains(must), "{must}");
+        }
+        // text from outside never breaks out of the XML
+        assert!(x.contains("PC\\Ann &lt;1&gt;") && !x.contains("Ann <1>"));
+        // the arguments come back exactly as they went in
+        let back = split_args(&xml_unescape(xml_tag(&x, "Arguments").unwrap()));
+        assert_eq!(back, ["start", "--headless", "--bypass", "--strategy", "general (ALT5) & co", "--delay", "15"]);
+        assert!(info_from_args(&back).bypass);
+        // no delay: no Delay element
+        assert!(!task_xml("C:\\nf\\netfreedom.exe", &[], "u", 0).contains("<Delay>"));
+    }
+
+    #[test]
+    fn schtasks_wants_minutes_and_seconds() {
+        assert_eq!(schtasks_delay(15), "0000:15");
+        assert_eq!(schtasks_delay(90), "0001:30");
+        assert_eq!(schtasks_delay(600), "0010:00");
+    }
+
+    #[test]
+    fn task_files_are_utf16_with_a_bom() {
+        assert_eq!(utf16le_with_bom("A\u{43f}"), [0xFF, 0xFE, 0x41, 0x00, 0x3F, 0x04]);
     }
 
     #[test]

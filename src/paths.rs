@@ -80,6 +80,12 @@ impl Layout {
         let lists = PathBuf::from(&self.lists);
         fs::create_dir_all(&lists)?;
         fs::create_dir_all(self.root.join("utils"))?;
+        // the file for your own strategies: shipped in the package, recreated for an install
+        // that lacks it (an older release did not ship it)
+        let user_strategies = self.utils.join(crate::profiles::USER_FILE);
+        if !user_strategies.exists() {
+            fs::write(user_strategies, include_str!("../assets/strategies-user.txt"))?;
+        }
         for (name, body) in [
             ("ipset-exclude-user.txt", "203.0.113.113/32\n"),
             ("list-general-user.txt", "# Never leave this file empty\ndomain.example.abc\n"),
@@ -104,6 +110,26 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_user_strategies_template_ships_and_is_a_valid_empty_file() {
+        let t = include_str!("../assets/strategies-user.txt");
+        for dist in [include_str!("../dist/windows/utils/strategies-user.txt"), include_str!("../dist/linux/utils/strategies-user.txt")] {
+            assert_eq!(dist, t, "the packaged copy must equal assets/strategies-user.txt");
+        }
+        let (rows, errors) = crate::profiles::parse_user(t, &|_| false);
+        assert!(rows.is_empty() && errors.is_empty(), "the template adds no strategy and has no error: {errors:?}");
+        // an install that lacks the file gets it, and an edited one is never overwritten
+        let root = std::env::temp_dir().join(format!("nf-ustrat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let l = Layout::at(root.clone());
+        l.ensure_user_lists().unwrap();
+        assert_eq!(fs::read_to_string(l.utils.join("strategies-user.txt")).unwrap(), t);
+        fs::write(l.utils.join("strategies-user.txt"), "mine\n").unwrap();
+        l.ensure_user_lists().unwrap();
+        assert_eq!(fs::read_to_string(l.utils.join("strategies-user.txt")).unwrap(), "mine\n");
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn an_old_install_gets_the_social_list_and_keeps_user_edits() {
