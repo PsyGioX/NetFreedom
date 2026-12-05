@@ -1,0 +1,120 @@
+name: "🌐 Сайт или сервис не открывается (обход, стратегии)"
+description: "Обход не помогает: сайт, видео, Discord, Telegram и т. п. не работают"
+title: "[Стратегия]: "
+labels: ["strategy"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Для таких обращений важнее всего **провайдер, регион и результат `tune`**: у каждого оператора ТСПУ ведёт себя по-своему. После отправки придёт автоматическая инструкция.
+
+        ⚠️ Issue публичный. Удалите внешний IP, логины и токены.
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Согласие
+      options:
+        - label: Я понимаю, что issue публичный, и удалил(а) личные данные (внешний IP, логины, ключи, токены).
+          required: true
+        - label: Я согласен(на) на публикацию указанных провайдера, региона и результатов проверок для разбора проблемы.
+          required: true
+        - label: "Я принимаю, что обход зависит от провайдера и не гарантирован: блокировки по IP и подмена DNS стратегиями SNI/TLS не лечатся."
+          required: true
+        - label: Я использую программу законно и обязуюсь общаться вежливо.
+          required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Чеклист
+      options:
+        - label: Прочитал(а) README (разделы про стратегии, DNS и ограничения), поискал(а) похожие issues.
+        - label: Запускал(а) от администратора (Windows) или root (Linux).
+        - label: Выполнил(а) `netfreedom tune --bypass` (или `--quick`) и приложил(а) отчёт.
+        - label: Выполнил(а) `netfreedom doctor` и приложил(а) вывод.
+        - label: "Пробовал(а) другой DNS: `netfreedom dns bench`, `netfreedom dns set cloudflare|google|quad9`."
+        - label: Проверил(а) сайт в браузере без NetFreedom и записал(а) результат ниже.
+        - label: Отключил(а) другие обходчики и VPN на время проверки.
+  - type: input
+    id: version
+    attributes:
+      label: Версия NetFreedom
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Операционная система
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (Debian / Ubuntu и производные)
+        - Linux (другой дистрибутив)
+        - Другая
+    validations:
+      required: true
+  - type: input
+    id: isp
+    attributes:
+      label: Провайдер, регион и тип подключения
+      description: Например, «МТС, Москва, мобильный интернет» или «Ростелеком, Краснодар, домашний».
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Режим
+      options:
+        - Полный доступ через WARP
+        - Обход без WARP (`--bypass`)
+        - Пробовал(а) оба
+    validations:
+      required: true
+  - type: textarea
+    id: sites
+    attributes:
+      label: Что не открывается
+      description: Домены или сервисы, по одному в строке.
+      placeholder: |
+        example.com
+        YouTube (страница открывается, видео нет)
+    validations:
+      required: true
+  - type: dropdown
+    id: symptom
+    attributes:
+      label: Как это выглядит
+      options:
+        - Не открывается совсем (тайм-аут)
+        - Открывается страница, но не видео или картинки
+        - Обрыв после небольшого объёма данных (около 16 КБ)
+        - Ошибка DNS, домен не находится
+        - Сброс соединения или ошибка TLS
+        - Работает, но очень медленно
+        - Другое
+    validations:
+      required: true
+  - type: dropdown
+    id: without
+    attributes:
+      label: Без NetFreedom (в браузере) сайт
+      options:
+        - Не открывается
+        - Открывается
+        - Не проверял(а)
+    validations:
+      required: true
+  - type: textarea
+    id: tune
+    attributes:
+      label: Отчёт `netfreedom tune --bypass`
+      description: Файл отчёта или вывод целиком.
+      render: shell
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Вывод `netfreedom doctor`
+      render: shell
+  - type: textarea
+    id: extra
+    attributes:
+      label: Что уже пробовали

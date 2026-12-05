@@ -1,0 +1,56 @@
+name: "💡 Идея или улучшение"
+description: "Предложить новую возможность или изменить существующую"
+title: "[Идея]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Проект придерживается принципов из [PHILOSOPHY.md](https://github.com/PsyGioX/NetFreedom/blob/main/PHILOSOPHY.md): локальный, открытый, обратимый, без своих серверов. Идеи вне этих рамок скорее всего будут отклонены.
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Согласие
+      options:
+        - label: Я прочитал(а) README и PHILOSOPHY.md и поискал(а) похожие идеи среди issues.
+          required: true
+        - label: Я понимаю, что issue публичный, и не публикую личные данные.
+          required: true
+        - label: Если я приложу код, я согласен(на), что он распространяется по GPL-3.0-only, как и весь проект.
+          required: true
+        - label: Я принимаю, что идея может быть отклонена или отложена, и обязуюсь общаться вежливо.
+          required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Чеклист
+      options:
+        - label: Идея не требует серверов, подписок или сбора данных о пользователях.
+        - label: Изменение обратимо (программа возвращает систему в исходное состояние).
+        - label: Готов(а) протестировать сборку с этой функцией.
+        - label: Готов(а) сделать pull request сам(а).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую проблему решает
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Что предлагаете
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы и обходные пути
+  - type: dropdown
+    id: os
+    attributes:
+      label: Для каких систем
+      multiple: true
+      options:
+        - Windows
+        - Linux
+        - Обе

@@ -1,0 +1,46 @@
+name: "❓ Вопрос по использованию"
+description: "Не получается разобраться, как пользоваться NetFreedom"
+title: "[Вопрос]: "
+labels: ["question"]
+body:
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Согласие
+      options:
+        - label: Я прочитал(а) README (быстрый старт, режимы, DNS) и поискал(а) ответ в issues.
+          required: true
+        - label: Я понимаю, что issue публичный, и не публикую личные данные.
+          required: true
+        - label: Я принимаю, что сроки ответа не гарантируются, и обязуюсь общаться вежливо.
+          required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Чеклист
+      options:
+        - label: Попробовал(а) `netfreedom doctor`.
+        - label: Это вопрос про использование, а не ошибка (для ошибок есть отдельная форма).
+  - type: input
+    id: version
+    attributes:
+      label: Версия NetFreedom
+  - type: dropdown
+    id: os
+    attributes:
+      label: Операционная система
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+        - Другая
+  - type: textarea
+    id: question
+    attributes:
+      label: Ваш вопрос
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: Что уже пробовали

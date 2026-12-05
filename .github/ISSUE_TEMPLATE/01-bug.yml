@@ -1,0 +1,115 @@
+name: "🐞 Ошибка в программе"
+description: "NetFreedom падает, зависает, ломает сеть или работает не так, как описано"
+title: "[Ошибка]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо, что сообщаете об ошибке. Сразу после отправки придёт **автоматический ответ с инструкцией**: что приложить и что будет дальше.
+
+        ⚠️ **Issue публичный.** Перед отправкой удалите из текста и логов внешний IP-адрес, логины, ключи и токены, имя пользователя Windows в путях (`C:\Users\...`).
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Согласие
+      description: Без отметки всех пунктов форма не отправится.
+      options:
+        - label: Я понимаю, что issue публичный, и удалил(а) из текста и логов личные данные (внешний IP, логины, ключи, токены).
+          required: true
+        - label: Я согласен(на) на публикацию приложенных данных в этом репозитории и на их использование только для разбора этой проблемы.
+          required: true
+        - label: Я принимаю, что NetFreedom распространяется по GPL-3.0 без гарантий, результат зависит от провайдера, а сроки ответа не гарантируются.
+          required: true
+        - label: Я использую программу законно и обязуюсь общаться вежливо.
+          required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Чеклист перед отправкой
+      description: Отметьте то, что уже сделали. Чем больше пунктов, тем быстрее разбор.
+      options:
+        - label: Прочитал(а) README и BUILD.md, поискал(а) похожие issues (открытые и закрытые).
+        - label: Установлена последняя версия из Releases (или свежая сборка из `main`).
+        - label: Проверил(а) целостность командой `netfreedom verify`.
+        - label: Запускал(а) от администратора (Windows) или root (Linux).
+        - label: Выполнил(а) `netfreedom doctor` и приложил(а) вывод ниже.
+        - label: Отключил(а) другие обходчики и VPN (GoodbyeDPI, другой zapret/winws, сторонний WARP, прокси) и проверил(а) заново.
+        - label: Проблема повторяется после перезапуска программы.
+  - type: input
+    id: version
+    attributes:
+      label: Версия NetFreedom
+      description: Из меню, из имени файла в Releases или `Cargo.toml`. Если собирали сами, укажите коммит.
+      placeholder: "например, 4.8.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Операционная система
+      options:
+        - Windows 11
+        - Windows 10
+        - Windows Server
+        - Linux (Debian / Ubuntu и производные)
+        - Linux (Arch и производные)
+        - Linux (другой дистрибутив)
+        - Другая
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Режим работы
+      options:
+        - Полный доступ через WARP (`netfreedom start`)
+        - Обход без WARP (`netfreedom start --bypass`)
+        - Подбор стратегии (`tune` / `tune --bypass`)
+        - Меню, DNS, диагностика или другое
+        - Не знаю
+    validations:
+      required: true
+  - type: input
+    id: isp
+    attributes:
+      label: Провайдер и регион
+      description: Название и город. Не указывайте адрес и номер договора.
+      placeholder: "например, Ростелеком, Краснодар"
+  - type: textarea
+    id: description
+    attributes:
+      label: Что произошло
+      description: Что вы увидели. Скриншот можно перетащить прямо в поле.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести
+      placeholder: |
+        1. Запустить `netfreedom start`
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Что ожидалось
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Вывод `netfreedom doctor`
+      description: Если проблема с задержкой, добавьте `netfreedom doctor --net`.
+      render: shell
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи и сообщения об ошибках
+      description: "Windows: `utils/winws.log`. Linux: журнал в `/run/netfreedom` (нужен root). Уберите личные данные."
+      render: shell
+  - type: textarea
+    id: extra
+    attributes:
+      label: Дополнительно

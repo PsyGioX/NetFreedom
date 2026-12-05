@@ -1,0 +1,58 @@
+name: "📋 Списки: добавить или исправить домен / диапазон"
+description: "Домен или IP-диапазон нужно добавить, убрать или поправить"
+title: "[Списки]: "
+labels: ["lists"]
+body:
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Согласие
+      options:
+        - label: Я проверил(а), что это настоящий домен или диапазон нужного сервиса, а не чужой, фишинговый или вредоносный ресурс.
+          required: true
+        - label: Я понимаю, что issue публичный, и не публикую личные данные.
+          required: true
+        - label: Я принимаю, что запись может быть отклонена, если её нельзя проверить по открытым источникам.
+          required: true
+        - label: Я общаюсь вежливо.
+          required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Чеклист
+      options:
+        - label: Проверил(а), что записи ещё нет в `lists/` (`list-general.txt`, `list-social.txt`, `list-dev.txt`, `ipset-*.txt`).
+        - label: Приложил(а) источник (официальная документация сервиса, whois, публичный список диапазонов).
+        - label: Понимаю, что блокировка по IP обходом SNI не лечится, а свои домены можно сразу добавить в `list-general-user.txt`.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Что нужно сделать
+      options:
+        - Добавить домен
+        - Добавить IP-диапазон (ipset)
+        - Удалить ошибочную запись
+        - Исправить запись
+    validations:
+      required: true
+  - type: textarea
+    id: entries
+    attributes:
+      label: Записи
+      description: По одной в строке.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: service
+    attributes:
+      label: Какой сервис
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Источник и как проверили
+      description: Ссылки, результат проверки у вашего провайдера (какой провайдер и регион).
+    validations:
+      required: true

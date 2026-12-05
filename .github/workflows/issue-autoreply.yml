@@ -1,0 +1,124 @@
+# NetFreedom: автоответ на новые issues с инструкцией по типу обращения
+# Copyright (C) 2026 Sergey (PsyGioX) https://github.com/PsyGioX
+name: Issue auto-reply
+
+on:
+  issues:
+    types: [opened, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  reply:
+    # Только issues, не pull request и не боты
+    if: github.event_name == 'issues' && github.event.issue.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: issue-reply-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/issue-replies
+          sparse-checkout-cone-mode: true
+
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const MARKER = '<!-- netfreedom-autoreply -->';
+            const issue = context.payload.issue;
+            const { owner, repo } = context.repo;
+            const title = issue.title || '';
+            const body = issue.body || '';
+            const existing = issue.labels.map(l => (typeof l === 'string' ? l : l.name));
+
+            // Тип обращения: по метке формы или по префиксу заголовка
+            const types = [
+              { prefix: '[Ошибка]',    label: 'bug',         file: 'bug.md',        color: 'd73a4a', desc: 'Ошибка в работе программы' },
+              { prefix: '[Стратегия]', label: 'strategy',    file: 'strategy.md',   color: 'fbca04', desc: 'Сайт или сервис не открывается' },
+              { prefix: '[Идея]',      label: 'enhancement', file: 'feature.md',    color: 'a2eeef', desc: 'Идея или улучшение' },
+              { prefix: '[Вопрос]',    label: 'question',    file: 'question.md',   color: 'd876e3', desc: 'Вопрос по использованию' },
+              { prefix: '[Списки]',    label: 'lists',       file: 'lists.md',      color: '0e8a16', desc: 'Домены и диапазоны в списках' },
+              { prefix: '[Антивирус]', label: 'antivirus',   file: 'antivirus.md',  color: '5319e7', desc: 'Ложное срабатывание антивируса' },
+            ];
+            const fallback = { label: 'triage', file: 'default.md', color: 'ededed', desc: 'Требует разбора: тип не определён' };
+            const type = types.find(t => title.startsWith(t.prefix) || existing.includes(t.label)) || fallback;
+
+            async function ensureLabel(name, color, description) {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name });
+              } catch (e) {
+                if (e.status !== 404) throw e;
+                await github.rest.issues.createLabel({ owner, repo, name, color, description });
+              }
+            }
+
+            // Не отвечать повторно (например, при переоткрытии)
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: issue.number, per_page: 100,
+            });
+            if (comments.some(c => (c.body || '').includes(MARKER))) {
+              core.info('Автоответ уже был отправлен');
+              return;
+            }
+
+            // Значение поля формы по его заголовку
+            function field(heading) {
+              const section = body.split(/^### /m).find(s => s.startsWith(heading));
+              if (!section) return null;
+              return section.split('\n').slice(1).join('\n').trim();
+            }
+            function isEmpty(v) {
+              return v === null || v === '' || v === '_No response_' || v.length < 5;
+            }
+
+            // Для ошибок и проблем с доступом нужна диагностика
+            const needsDiag = ['bug', 'strategy'].includes(type.label);
+            const diag = field('Вывод `netfreedom doctor`');
+            const needsInfo = needsDiag && body.length > 0 && isEmpty(diag);
+
+            const readReply = name => fs.readFileSync(`.github/issue-replies/${name}`, 'utf8');
+            let text = readReply(type.file).replaceAll('{{author}}', issue.user.login);
+            if (needsInfo) text += '\n' + readReply('needs-info.md');
+
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: issue.number, body: `${MARKER}\n${text}`,
+            });
+
+            // Метки
+            const toAdd = [];
+            await ensureLabel(type.label, type.color, type.desc);
+            if (!existing.includes(type.label)) toAdd.push(type.label);
+            if (needsInfo) {
+              await ensureLabel('needs-info', 'e99695', 'Ждём данные от автора');
+              toAdd.push('needs-info');
+            }
+            if (toAdd.length) {
+              await github.rest.issues.addLabels({ owner, repo, issue_number: issue.number, labels: toAdd });
+            }
+
+  needs-info-answered:
+    # Автор ответил в issue с меткой needs-info: снимаем метку
+    if: >-
+      github.event_name == 'issue_comment' &&
+      !github.event.issue.pull_request &&
+      github.event.comment.user.id == github.event.issue.user.id &&
+      contains(github.event.issue.labels.*.name, 'needs-info')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            try {
+              await github.rest.issues.removeLabel({
+                owner, repo, issue_number: context.payload.issue.number, name: 'needs-info',
+              });
+            } catch (e) {
+              if (e.status !== 404) throw e;
+            }

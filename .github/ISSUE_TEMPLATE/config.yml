@@ -1,0 +1,16 @@
+# NetFreedom: настройки формы создания issue
+# Copyright (C) 2026 Sergey (PsyGioX) https://github.com/PsyGioX
+blank_issues_enabled: false
+contact_links:
+  - name: 🔐 Уязвимость (приватно, не через публичный issue)
+    url: https://github.com/PsyGioX/NetFreedom/security/advisories/new
+    about: Если нашли проблему безопасности, сообщите приватно. Публичный issue увидят все, включая тех, кто может ею воспользоваться.
+  - name: 📖 README и быстрый старт
+    url: https://github.com/PsyGioX/NetFreedom#readme
+    about: Команды, режимы работы, шифрованный DNS, диагностика. Ответ на многие вопросы уже там.
+  - name: 🧭 Философия проекта
+    url: https://github.com/PsyGioX/NetFreedom/blob/main/PHILOSOPHY.md
+    about: Что проект делает и чего не делает (локальный, открытый, обратимый).
+  - name: 🛠 Сборка (BUILD.md)
+    url: https://github.com/PsyGioX/NetFreedom/blob/main/BUILD.md
+    about: Как собрать NetFreedom самостоятельно.

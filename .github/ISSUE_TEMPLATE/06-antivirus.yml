@@ -1,0 +1,63 @@
+name: "🛡 Антивирус или SmartScreen ругается"
+description: "Ложное срабатывание на netfreedom.exe или связанные файлы"
+title: "[Антивирус]: "
+labels: ["antivirus"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Перехват пакетов (WinDivert) и неподписанный файл часто вызывают предупреждения. Но сначала **убедитесь, что файл подлинный**: скачан с Releases, а хеш совпадает.
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Согласие
+      options:
+        - label: Файл скачан только со страницы Releases этого репозитория (или собран мной по BUILD.md).
+          required: true
+        - label: Я сверил(а) SHA-256 (`Get-FileHash` или `netfreedom verify`) с опубликованным в релизе. Если хеш не совпал, я не запускал(а) файл и сообщу об этом приватно через Security.
+          required: true
+        - label: Я понимаю, что issue публичный, и не публикую личные данные.
+          required: true
+        - label: Я принимаю, что ложные срабатывания решает производитель антивируса, а проект может лишь помочь с заявкой.
+          required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Чеклист
+      options:
+        - label: "Отправил(а) файл как ложное срабатывание производителю антивируса (для Defender: microsoft.com/wdsi/filesubmission)."
+        - label: Проверил(а) файл на VirusTotal и приложил(а) ссылку.
+        - label: Прочитал(а) раздел README «Доверие Windows».
+  - type: input
+    id: version
+    attributes:
+      label: Версия NetFreedom
+    validations:
+      required: true
+  - type: input
+    id: av
+    attributes:
+      label: Антивирус и его версия
+      placeholder: "например, Windows Defender 1.4xx, Kaspersky 21.x"
+    validations:
+      required: true
+  - type: input
+    id: detection
+    attributes:
+      label: Название обнаружения
+      description: Как называется угроза в отчёте антивируса.
+  - type: input
+    id: sha
+    attributes:
+      label: SHA-256 файла
+      description: "PowerShell: `Get-FileHash .\\netfreedom.exe`"
+    validations:
+      required: true
+  - type: input
+    id: vt
+    attributes:
+      label: Ссылка на VirusTotal
+  - type: textarea
+    id: extra
+    attributes:
+      label: Подробности
