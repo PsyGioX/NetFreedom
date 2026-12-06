@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! Linux engine: nfqws (zapret) fed by an nftables NFQUEUE ruleset.
+//! Linux engine: nfqws fed by an nftables NFQUEUE ruleset.
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -33,7 +33,7 @@ const ACCT: &str = "/proc/sys/net/netfilter/nf_conntrack_acct";
 const STATE: &str = "/run/netfreedom.state";
 const LOG_DIR: &str = "/run/netfreedom";
 
-/// Nice value of the engine: the same idea as `HIGH_PRIORITY_CLASS` for `winws` on Windows. The
+/// Nice value of the engine: the same idea as `HIGH_PRIORITY_CLASS` for the packet engine on Windows. The
 /// engine sits on the packet path of the game, so it must not queue behind a compile or a download.
 pub const ENGINE_NICE: i32 = -10;
 
@@ -198,7 +198,7 @@ pub fn start(layout: &Layout, args: &[String], include_lo: bool) -> Result<(), S
     let log = open_log()?;
     let log2 = log.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(&exe);
-    cmd.arg(format!("--qnum={QNUM}")).arg(format!("--dpi-desync-fwmark={FWMARK}"));
+    cmd.arg(format!("--qnum={QNUM}")).arg(crate::optnames::to_nfqws(&format!("--nf-desync-fwmark={FWMARK}")).unwrap_or_default());
     if let Some((uid, gid)) = drop_target(layout, &nf_args) {
         cmd.arg(format!("--uid={uid}:{gid}"));
     }

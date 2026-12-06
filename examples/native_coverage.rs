@@ -49,16 +49,16 @@ fn main() {
         println!("{:>3}  {}", names.len(), why);
     }
 
-    // The same, per rule (`--new` section), so the real blockers are visible instead of only
+    // The same, per rule (`--nf-new` section), so the real blockers are visible instead of only
     // the first one in each strategy.
     let mut seg_reasons: BTreeMap<String, usize> = BTreeMap::new();
     let (mut seg_ok, mut seg_total) = (0, 0);
     for p in PROFILES {
         for a in [p.lean, p.classic].into_iter().flatten() {
             let exp = expand(a, &v);
-            for seg in exp.split(|x| x == "--new") {
-                let mut args = vec!["--wf-raw=x".to_string()];
-                args.extend(seg.iter().filter(|x| !x.starts_with("--wf-raw")).cloned());
+            for seg in exp.split(|x| x == "--nf-new") {
+                let mut args = vec!["--nf-capture-raw=x".to_string()];
+                args.extend(seg.iter().filter(|x| !x.starts_with("--nf-capture-raw")).cloned());
                 seg_total += 1;
                 match Plan::from_args(&args, &read) {
                     Ok(_) => seg_ok += 1,

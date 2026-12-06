@@ -16,11 +16,11 @@
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
 //! Plain HTTP/1.x requests for the native engine: detection and the `Host:` header position, so
-//! that `--hostlist` and the `host` / `method+N` split markers work on port 80 like they do on TLS.
+//! that `--nf-hostlist` and the `host` / `method+N` split markers work on port 80 like they do on TLS.
 
 use crate::tls::Hello;
 
-/// zapret's `http_methods` (protocol.c): the method plus the space or slash that follows it.
+/// The reference engine's `http_methods` (protocol.c): the method plus the space or slash that follows it.
 const METHODS: [&[u8]; 8] = [b"GET /", b"POST /", b"HEAD /", b"OPTIONS ", b"PUT /", b"DELETE /", b"CONNECT ", b"TRACE /"];
 
 pub fn is_request(p: &[u8]) -> bool {
@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn rejects_non_http_and_tolerates_cut_requests() {
         assert!(!is_request(&[0x16, 3, 1]));
-        assert!(!is_request(b"PATCH /x HTTP/1.1\r\n"), "zapret does not treat PATCH as HTTP");
+        assert!(!is_request(b"PATCH /x HTTP/1.1\r\n"), "the reference engine does not treat PATCH as HTTP");
         assert!(!is_request(b"GET index"), "needs the slash");
         assert!(parse(b"GET / HTTP/1.1\r\nHos").unwrap().host.is_none());
         assert!(parse(b"GET / HTTP/1.1\r\nHost: abc").unwrap().host.is_none(), "unterminated value is not trusted");

@@ -8,6 +8,6 @@
 # Имя: 1-32 символа (латиница, цифры, - и _), не совпадает со встроенными.
 # Пример (уберите # в начале, чтобы включить) / example (remove the leading # to enable):
 #
-# my-hf | hostfake with ok.ru | --wf-tcp=443 --filter-tcp=443 --hostlist={LISTS}list-general.txt --dpi-desync=hostfakesplit --dpi-desync-hostfakesplit-mod=host=ok.ru --dpi-desync-fooling=ts
+# my-hf | hostfake with ok.ru | --nf-capture-tcp=443 --nf-filter-tcp=443 --nf-hostlist={LISTS}list-general.txt --nf-desync=hostfakesplit --nf-desync-hostfakesplit-mod=host=ok.ru --nf-desync-fooling=ts
 #
 # Запуск / run:  netfreedom start --bypass --strategy my-hf

@@ -91,7 +91,7 @@ pub fn sni<'a>(p: &'a [u8], h: &Hello) -> Option<&'a str> {
     std::str::from_utf8(p.get(o..o + n)?).ok()
 }
 
-/// Split marker as written in `--dpi-desync-split-pos`: `1`, `-3`, `host`, `midsld+1`, `sniext+1`.
+/// Split marker as written in `--nf-desync-split-pos`: `1`, `-3`, `host`, `midsld+1`, `sniext+1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pos {
     pub marker: Marker,
@@ -134,7 +134,7 @@ impl Pos {
     }
 
     /// Absolute offset in `p`, or `None` when the marker does not exist in this payload
-    /// (`method` on TLS, `host` without SNI, ...); such positions are skipped, as zapret does.
+    /// (`method` on TLS, `host` without SNI, ...); such positions are skipped, as the reference engine does.
     pub fn resolve(&self, p: &[u8], h: Option<&Hello>) -> Option<usize> {
         let base: i64 = match self.marker {
             Marker::Abs => {
@@ -266,7 +266,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn markers_resolve_like_zapret() {
+    fn markers_resolve_like_reference() {
         let p = hello(Some("www.example.com"));
         let h = parse(&p).unwrap();
         let (o, _) = h.host.unwrap();

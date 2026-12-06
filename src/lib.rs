@@ -39,6 +39,7 @@ pub mod netdiag;
 pub mod session;
 pub mod sni;
 pub mod nftrules;
+pub mod optnames;
 pub mod paths;
 pub mod probe;
 pub mod profiles;

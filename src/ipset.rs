@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! IP lists for the native engine (`--ipset`, `--ipset-exclude`): IPv4/IPv6 addresses and CIDR
+//! IP lists for the native engine (`--nf-ipset`, `--nf-ipset-exclude`): IPv4/IPv6 addresses and CIDR
 //! blocks, stored as sorted merged ranges (8 bytes per IPv4 block) and searched by bisection.
 
 use std::net::{Ipv4Addr, Ipv6Addr};

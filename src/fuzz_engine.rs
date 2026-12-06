@@ -33,11 +33,11 @@ fn udp4(payload: &[u8]) -> Vec<u8> {
 
 #[test]
 fn random_and_mutated_packets_never_panic_the_engine() {
-    let a: Vec<String> = ["--filter-tcp=443", "--hostlist=BL", "--dpi-desync=fake,multisplit", "--dpi-desync-split-pos=1,midsld,sniext+1", "--dpi-desync-split-seqovl=10", "--dpi-desync-split-seqovl-pattern=PAT",
-        "--dpi-desync-fooling=ts", "--dpi-desync-fake-tls=FAKE", "--new", "--filter-tcp=80", "--filter-l7=http", "--dpi-desync=fake,multisplit", "--dpi-desync-split-pos=method+2", "--new",
-        "--filter-udp=443", "--hostlist=BL", "--dpi-desync=fake", "--dpi-desync-fake-quic=PAT"].iter().map(|s| s.to_string()).collect();
+    let a: Vec<String> = ["--nf-filter-tcp=443", "--nf-hostlist=BL", "--nf-desync=fake,multisplit", "--nf-desync-split-pos=1,midsld,sniext+1", "--nf-desync-split-seqovl=10", "--nf-desync-split-seqovl-pattern=PAT",
+        "--nf-desync-fooling=ts", "--nf-desync-fake-tls=FAKE", "--nf-new", "--nf-filter-tcp=80", "--nf-filter-l7=http", "--nf-desync=fake,multisplit", "--nf-desync-split-pos=method+2", "--nf-new",
+        "--nf-filter-udp=443", "--nf-hostlist=BL", "--nf-desync=fake", "--nf-desync-fake-quic=PAT"].iter().map(|s| s.to_string()).collect();
     let mut plan = Plan::from_args(&a, &reader);
-    if plan.is_err() { let mut b = vec!["--wf-raw=x".to_string()]; b.extend(a.clone()); plan = Plan::from_args(&b, &reader); }
+    if plan.is_err() { let mut b = vec!["--nf-capture-raw=x".to_string()]; b.extend(a.clone()); plan = Plan::from_args(&b, &reader); }
     let plan = plan.unwrap();
     let mut e = Engine::new(plan.rules, 9).with_tcp(plan.tcp);
     let mut io = Sink::default();

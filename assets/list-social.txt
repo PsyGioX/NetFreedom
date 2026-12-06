@@ -88,3 +88,5 @@ mediawiki.org
 wmflabs.org
 wmcloud.org
 toolforge.org
+m.me
+instagr.am

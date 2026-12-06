@@ -31,7 +31,7 @@
 pub struct Burst {
     /// QUIC Initial / TLS ClientHello fakes: what every new connection pays (WARP handshake, a page).
     pub connect: usize,
-    /// Game and fallback-port fakes (`--dpi-desync-any-protocol`): what a new game flow pays.
+    /// Game and fallback-port fakes (`--nf-desync-any-protocol`): what a new game flow pays.
     pub game: usize,
     /// Discord voice / STUN fakes.
     pub voice: usize,
@@ -62,7 +62,7 @@ pub fn burst(args: &[String], size_of: &dyn Fn(&str) -> Option<usize>) -> Burst 
     let mut segs: Vec<&[String]> = Vec::new();
     let mut start = 0;
     for (i, a) in args.iter().enumerate() {
-        if a == "--new" {
+        if a == "--nf-new" {
             segs.push(&args[start..i]);
             start = i + 1;
         }
@@ -71,7 +71,7 @@ pub fn burst(args: &[String], size_of: &dyn Fn(&str) -> Option<usize>) -> Burst 
 
     let mut out = Burst::default();
     for seg in segs {
-        let desync = value(seg, "--dpi-desync").unwrap_or("");
+        let desync = value(seg, "--nf-desync").unwrap_or("");
         if !desync.split(',').any(|m| m == "fake") {
             continue; // splits and `hostfakesplit` re-cut the real packet, they add no fake of their own
         }
@@ -79,17 +79,17 @@ pub fn burst(args: &[String], size_of: &dyn Fn(&str) -> Option<usize>) -> Burst 
         if cfg!(windows) && seg.iter().any(|a| a == "--nf-quic=drop") {
             continue;
         }
-        let repeats: usize = value(seg, "--dpi-desync-repeats").and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
+        let repeats: usize = value(seg, "--nf-desync-repeats").and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
         let masked = seg.iter().any(|a| a.starts_with("--nf-mask="));
-        let udp = seg.iter().any(|a| a.starts_with("--filter-udp="));
+        let udp = seg.iter().any(|a| a.starts_with("--nf-filter-udp="));
         // `cutoff=nN` -> the first N-1 packets get fakes
-        let packets: usize = value(seg, "--dpi-desync-cutoff").and_then(|v| v.strip_prefix('n')).and_then(|v| v.parse::<usize>().ok()).map_or(1, |n| n.saturating_sub(1).max(1));
-        let any = value(seg, "--dpi-desync-any-protocol").is_some();
+        let packets: usize = value(seg, "--nf-desync-cutoff").and_then(|v| v.strip_prefix('n')).and_then(|v| v.parse::<usize>().ok()).map_or(1, |n| n.saturating_sub(1).max(1));
+        let any = value(seg, "--nf-desync-any-protocol").is_some();
 
         let keys: &[&str] = if udp {
-            &["--dpi-desync-fake-quic", "--dpi-desync-fake-unknown-udp", "--dpi-desync-fake-discord", "--dpi-desync-fake-stun"]
+            &["--nf-desync-fake-quic", "--nf-desync-fake-unknown-udp", "--nf-desync-fake-discord", "--nf-desync-fake-stun"]
         } else {
-            &["--dpi-desync-fake-tls", "--dpi-desync-fake-unknown"]
+            &["--nf-desync-fake-tls", "--nf-desync-fake-unknown"]
         };
         // every key whose file is listed contributes its files; keys that are absent use the built-in fake
         let mut sizes: Vec<usize> = Vec::new();
@@ -105,7 +105,7 @@ pub fn burst(args: &[String], size_of: &dyn Fn(&str) -> Option<usize>) -> Burst 
             // masked QUIC: every copy is a fresh Initial of ~1250 bytes, one batch per listed file
             total = sizes.len().max(1) * repeats * packets * 1250;
         }
-        let voice = udp && (seg.iter().any(|a| a.starts_with("--filter-l7=")) || value(seg, "--dpi-desync-fake-discord").is_some());
+        let voice = udp && (seg.iter().any(|a| a.starts_with("--nf-filter-l7=")) || value(seg, "--nf-desync-fake-discord").is_some());
         if voice {
             out.voice = out.voice.max(total);
         } else if any {
@@ -161,18 +161,18 @@ mod tests {
     fn counts_files_times_repeats_and_the_cutoff() {
         let size = |p: &str| Some(if p.ends_with("a.bin") { 1000 } else { 100 });
         // one file, 6 repeats, one packet (cutoff n2)
-        let g = burst(&a(&["--filter-udp=500", "--dpi-desync=fake", "--dpi-desync-repeats=6", "--dpi-desync-any-protocol=1", "--dpi-desync-cutoff=n2", "--dpi-desync-fake-unknown-udp=a.bin"]), &size);
+        let g = burst(&a(&["--nf-filter-udp=500", "--nf-desync=fake", "--nf-desync-repeats=6", "--nf-desync-any-protocol=1", "--nf-desync-cutoff=n2", "--nf-desync-fake-unknown-udp=a.bin"]), &size);
         assert_eq!(g, Burst { connect: 0, game: 6000, voice: 0 });
         // n3 = two packets; two files are both sent `repeats` times
-        let m = burst(&a(&["--filter-udp=443", "--dpi-desync=fake", "--dpi-desync-repeats=3", "--dpi-desync-fake-quic=a.bin", "--dpi-desync-fake-quic=b.bin"]), &size);
+        let m = burst(&a(&["--nf-filter-udp=443", "--nf-desync=fake", "--nf-desync-repeats=3", "--nf-desync-fake-quic=a.bin", "--nf-desync-fake-quic=b.bin"]), &size);
         assert_eq!(m.connect, (1000 + 100) * 3);
-        let c = burst(&a(&["--filter-udp=500", "--dpi-desync=fake", "--dpi-desync-repeats=1", "--dpi-desync-any-protocol=1", "--dpi-desync-cutoff=n3", "--dpi-desync-fake-unknown-udp=b.bin"]), &size);
+        let c = burst(&a(&["--nf-filter-udp=500", "--nf-desync=fake", "--nf-desync-repeats=1", "--nf-desync-any-protocol=1", "--nf-desync-cutoff=n3", "--nf-desync-fake-unknown-udp=b.bin"]), &size);
         assert_eq!(c.game, 200);
         // splits and hostfakesplit add no fake packet
-        assert_eq!(burst(&a(&["--filter-tcp=443", "--dpi-desync=multisplit"]), &size), Burst::default());
-        assert_eq!(burst(&a(&["--filter-tcp=443", "--dpi-desync=hostfakesplit"]), &size), Burst::default());
+        assert_eq!(burst(&a(&["--nf-filter-tcp=443", "--nf-desync=multisplit"]), &size), Burst::default());
+        assert_eq!(burst(&a(&["--nf-filter-tcp=443", "--nf-desync=hostfakesplit"]), &size), Burst::default());
         // a masked QUIC fake is a fresh ~1250-byte Initial each time
-        let k = burst(&a(&["--filter-udp=443", "--dpi-desync=fake", "--dpi-desync-repeats=4", "--nf-mask=ya.ru"]), &size);
+        let k = burst(&a(&["--nf-filter-udp=443", "--nf-desync=fake", "--nf-desync-repeats=4", "--nf-mask=ya.ru"]), &size);
         assert_eq!(k.connect, 4 * 1250);
     }
 
@@ -225,11 +225,11 @@ mod tests {
             let game: Vec<String> = {
                 let mut v = Vec::new();
                 let mut seg: Vec<String> = Vec::new();
-                for x in args.iter().chain(std::iter::once(&"--new".to_string())) {
-                    if x == "--new" {
-                        if seg.iter().any(|s| s == "--dpi-desync-any-protocol=1") {
+                for x in args.iter().chain(std::iter::once(&"--nf-new".to_string())) {
+                    if x == "--nf-new" {
+                        if seg.iter().any(|s| s == "--nf-desync-any-protocol=1") {
                             v.extend(seg.drain(..));
-                            v.push("--new".into());
+                            v.push("--nf-new".into());
                         }
                         seg.clear();
                     } else {
@@ -243,7 +243,7 @@ mod tests {
         }
         // `burst=full` restores the old 1250-byte payload: 6 x 1250 for UDP
         let args = crate::capture::expand_with(find("hostfake").unwrap().classic.unwrap(), &crate::capture::Vars { bin: &bin(), lists: "L/", wfraw: "", gf_tcp: "1024-65535", gf_udp: "1024-65535" }, true);
-        assert!(args.iter().any(|x| x == &format!("--dpi-desync-fake-unknown-udp={}ACTIVE_GAME_UDP.bin", bin())));
-        assert!(args.iter().any(|x| x == "--dpi-desync-repeats=6"));
+        assert!(args.iter().any(|x| x == &format!("--nf-desync-fake-unknown-udp={}ACTIVE_GAME_UDP.bin", bin())));
+        assert!(args.iter().any(|x| x == "--nf-desync-repeats=6"));
     }
 }

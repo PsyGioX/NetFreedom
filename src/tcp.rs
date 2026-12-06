@@ -28,8 +28,8 @@
 use crate::engine::{csum_add, csum_fold};
 use crate::tls::{Hello, Pos};
 
-/// zapret defaults: `--dpi-desync-ts-increment`, `--dpi-desync-badseq-increment`,
-/// `--dpi-desync-badseq-ack-increment`.
+/// The reference engine defaults: `--nf-desync-ts-increment`, `--nf-desync-badseq-increment`,
+/// `--nf-desync-badseq-ack-increment`.
 pub const TS_INC: i32 = -600_000;
 pub const BADSEQ_INC: i32 = -10_000;
 pub const BADSEQ_ACK_INC: i32 = -66_000;
@@ -119,9 +119,9 @@ pub struct Fool {
     pub badsum: bool,
     /// Low TTL: dies before reaching the server.
     pub ttl: Option<u8>,
-    /// `--dpi-desync-ttl6`: the TTL for IPv6 (zapret does not reuse `ttl` there).
+    /// `--nf-desync-ttl6`: the TTL for IPv6 (the reference engine does not reuse `ttl` there).
     pub ttl6: Option<u8>,
-    /// `--dpi-desync-badseq-increment`; `None` means zapret's default.
+    /// `--nf-desync-badseq-increment`; `None` means the reference engine's default.
     pub badseq_inc: Option<i32>,
 }
 
@@ -250,17 +250,17 @@ pub struct TcpRule {
     pub fake_repeats: u32,
     pub split: Split,
     pub positions: Vec<Pos>,
-    /// Bytes of overlap in front of the first segment (`--dpi-desync-split-seqovl`).
+    /// Bytes of overlap in front of the first segment (`--nf-desync-split-seqovl`).
     pub seqovl: usize,
     pub seqovl_pattern: Vec<u8>,
     pub fool: Fool,
-    /// `--ip-id=zero`: every injected IPv4 packet gets ID 0.
+    /// `--nf-ip-id=zero`: every injected IPv4 packet gets ID 0.
     pub ip_id_zero: bool,
-    /// `--dpi-desync-fakedsplit-pattern`, repeated to fill; empty means 64 zero bytes.
+    /// `--nf-desync-fakedsplit-pattern`, repeated to fill; empty means 64 zero bytes.
     pub fs_pattern: Vec<u8>,
-    /// `altorder` of `--dpi-desync-fakedsplit-mod` (0 = zapret's default order).
+    /// `altorder` of `--nf-desync-fakedsplit-mod` (0 = the reference engine's default order).
     pub fs_order: u32,
-    /// `host=` and `altorder=` of `--dpi-desync-hostfakesplit-mod`.
+    /// `host=` and `altorder=` of `--nf-desync-hostfakesplit-mod`.
     pub hfs_host: Option<String>,
     pub hfs_order: u32,
 }
@@ -270,7 +270,7 @@ fn fill(pattern: &[u8], n: usize) -> Vec<u8> {
     pat.iter().cycle().take(n).copied().collect()
 }
 
-/// zapret's `--dpi-desync-split-pos` choice for fakedsplit / fakeddisorder: the first marker that
+/// The reference engine's `--nf-desync-split-pos` choice for fakedsplit / fakeddisorder: the first marker that
 /// is not a plain number and resolves, else the first plain number that resolves, else 1.
 fn pick_split_pos(rule: &TcpRule, payload: &[u8], hello: Option<&Hello>) -> usize {
     use crate::tls::Marker;
@@ -290,7 +290,7 @@ pub fn desync(rule: &TcpRule, orig: &[u8], t: &Tcp, hello: Option<&Hello>, base_
 }
 
 /// Same, with the fake payloads supplied by the caller (already adapted to this connection). Like
-/// zapret, each fake is sent `fake_repeats` times in a row before the next one, and the IP ID moves
+/// The reference engine, each fake is sent `fake_repeats` times in a row before the next one, and the IP ID moves
 /// on once per fake, not per copy.
 /// `ttl_fake` (from autottl) overrides the rule's fixed TTL for the fake packets.
 pub fn desync_with(rule: &TcpRule, fakes: &[Vec<u8>], ttl_fake: Option<u8>, orig: &[u8], t: &Tcp, hello: Option<&Hello>, base_id: u16) -> Vec<Vec<u8>> {
@@ -352,7 +352,7 @@ pub fn desync_payload(rule: &TcpRule, fakes: &[Vec<u8>], ttl_fake: Option<u8>, o
                 for (i, w) in bounds.windows(2).enumerate() {
                     let (from, to) = (w[0], w[1]);
                     // multisplit: the overlap goes in front of the first segment; multidisorder: in
-                    // front of the second one, and only if it is shorter than its start (zapret)
+                    // front of the second one, and only if it is shorter than its start (the reference engine)
                     let ovl = if disorder { i == 1 && rule.seqovl > 0 && rule.seqovl < from } else { i == 0 && rule.seqovl > 0 };
                     let mut data = Vec::new();
                     let mut seq = t.seq.wrapping_add(from as u32);
@@ -482,7 +482,7 @@ pub fn chunk_to_mss(out: Vec<Vec<u8>>, mss: usize) -> Vec<Vec<u8>> {
     res
 }
 
-/// The made-up host name of `hostfakesplit`, `host_size` bytes long (zapret `desync.c`).
+/// The made-up host name of `hostfakesplit`, `host_size` bytes long (the reference engine `desync.c`).
 fn fake_host(mod_host: Option<&str>, host_size: usize, rng: &mut u32) -> Vec<u8> {
     let next = |r: &mut u32| {
         let mut x = *r | 1;
@@ -833,7 +833,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn fake_host_shapes_follow_zaprets_rules() {
+    fn fake_host_shapes_follow_reference_rules() {
         let mut rng = 77u32;
         assert_eq!(fake_host(Some("google.com"), 7, &mut rng), b"gle.com".to_vec());
         assert_eq!(fake_host(Some("google.com"), 10, &mut rng), b"google.com".to_vec());

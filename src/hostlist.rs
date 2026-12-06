@@ -15,9 +15,9 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! Host lists for the native engine (`--hostlist`, `--hostlist-exclude`).
+//! Host lists for the native engine (`--nf-hostlist`, `--nf-hostlist-exclude`).
 //!
-//! zapret semantics: an entry matches the host itself and every subdomain of it; a leading `$`
+//! The reference engine semantics: an entry matches the host itself and every subdomain of it; a leading `$`
 //! means "exactly this host". Lines starting with `#` and empty lines are ignored. Entries are
 //! kept in one `HashSet<Box<str>>` and a lookup walks the label suffixes, so memory is one small
 //! allocation per domain and a lookup costs a handful of hash probes.
@@ -86,7 +86,7 @@ impl HostList {
     }
 }
 
-/// zapret rule: apply when the host is in the include list (if there is one) and not in the
+/// The reference engine rule: apply when the host is in the include list (if there is one) and not in the
 /// exclude list. No SNI means the include list cannot match, so the packet is left alone.
 pub fn applies(include: Option<&HostList>, exclude: Option<&HostList>, host: Option<&str>) -> bool {
     if let (Some(x), Some(h)) = (exclude, host) {

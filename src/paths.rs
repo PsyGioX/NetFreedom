@@ -54,7 +54,7 @@ impl Layout {
         }
     }
 
-    /// Linux: `nfqws` from `bin/`, `bin/<zapret platform dir>/` or PATH.
+    /// Linux: `nfqws` from `bin/`, `bin/<platform dir>/` or PATH.
     #[cfg(unix)]
     pub fn nfqws_exe(&self) -> Option<PathBuf> {
         let dir = match std::env::consts::ARCH {

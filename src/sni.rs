@@ -255,7 +255,7 @@ pub fn normalize_host(s: &str) -> Option<String> {
     valid_host(&h).then_some(h)
 }
 
-/// What goes into the hostlist: `www.` is dropped so the whole site (zapret matches subdomains).
+/// What goes into the hostlist: `www.` is dropped so the whole site (the reference engine matches subdomains).
 pub fn list_entry(host: &str) -> &str {
     host.strip_prefix("www.").filter(|r| r.contains('.')).unwrap_or(host)
 }

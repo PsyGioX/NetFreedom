@@ -15,22 +15,22 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! Native (in-process) replacement for winws, EXPERIMENTAL.
+//! Native (in-process) replacement for the reference engine, EXPERIMENTAL.
 //!
-//! It reproduces what winws does for the LEAN profiles, whose rules are only
-//! `--dpi-desync=fake` on outbound UDP: build N copies of a fake payload with the same
+//! It reproduces what the reference engine does for the LEAN profiles, whose rules are only
+//! `--nf-desync=fake` on outbound UDP: build N copies of a fake payload with the same
 //! addresses/ports/TTL as the real packet, send them, then send the real packet untouched.
 //!
-//! Behaviour was checked against the zapret v72.9 sources (the version bundled in `bin\winws.exe`):
+//! Behaviour was checked against the the reference implementation sources:
 //!  * `cutoff=nN`: the per-flow counter is incremented *before* the check, so `n2` means that only
 //!    the FIRST packet of a flow is desynchronised;
 //!  * fakes use the original TTL / DF / TOS, IPv4 ID = original ID (random if 0), no fooling;
-//!  * UDP flows expire after 60 s of silence (zapret `CTRACK_T_UDP`).
+//!  * UDP flows expire after 60 s of silence (the reference engine `CTRACK_T_UDP`).
 //!
-//! Known differences from winws (see README): no SNI check for QUIC Initials, no delaying of
+//! Known differences from the reference engine (see README): no SNI check for QUIC Initials, no delaying of
 //! fragmented ClientHellos (fakes go out before the first Initial instead of after reassembly),
 //! no built-in default fake blobs. Anything outside this subset makes `Plan::from_args` fail, and
-//! the launcher falls back to winws.
+//! the launcher reports the reason and does not start.
 
 use std::collections::HashMap;
 use std::io;
@@ -65,7 +65,7 @@ pub trait PacketIo {
 
 // ------------------------------------------------------------------------------ rules
 
-/// What a UDP payload is, in zapret's detection order (`desync.c`, UDP path).
+/// What a UDP payload is, in the reference engine's detection order (`desync.c`, UDP path).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum U7 {
     Quic = 0,
@@ -89,7 +89,7 @@ impl U7 {
     }
 }
 
-/// `None` = nothing recognised (only rules with `--dpi-desync-any-protocol` act on those).
+/// `None` = nothing recognised (only rules with `--nf-desync-any-protocol` act on those).
 fn classify_udp(p: &[u8]) -> Option<U7> {
     if is_quic_initial(p) {
         Some(U7::Quic)
@@ -112,18 +112,18 @@ pub struct Rule {
     pub any_protocol: bool,
     pub repeats: u32,
     /// Fake payloads per protocol, in send order (index = [`U7`]). `finish` fills the empty ones
-    /// with zapret's built-in defaults.
+    /// with the reference engine's built-in defaults.
     pub fakes: [Vec<Vec<u8>>; 6],
-    /// `--filter-l7` as a bit set over [`U7`] (0 = any).
+    /// `--nf-filter-l7` as a bit set over [`U7`] (0 = any).
     pub l7: u8,
     pub ttl: Option<u8>,
     pub ttl6: Option<u8>,
     /// `Some(n)`: desync only while the flow's packet counter (incremented first) is < n.
     pub cutoff: Option<u32>,
-    /// `--ipset` / `--ipset-exclude`: select by destination address.
+    /// `--nf-ipset` / `--nf-ipset-exclude`: select by destination address.
     pub ips: Option<IpSet>,
     pub ips_exclude: Option<IpSet>,
-    /// `--hostlist` / `--hostlist-exclude`: matched against the SNI of a QUIC Initial.
+    /// `--nf-hostlist` / `--nf-hostlist-exclude`: matched against the SNI of a QUIC Initial.
     pub include: Option<HostList>,
     pub exclude: Option<HostList>,
     /// `--nf-mask`: QUIC fakes are built per packet (see [`mask`]) instead of sent from the blobs.
@@ -152,7 +152,7 @@ impl Rule {
         self.l7 == 0 || c.is_some_and(|c| self.l7 & (1 << c as u8) != 0)
     }
 
-    /// zapret's built-in fakes for protocols the rule gave none for (`dp_fake_defaults`).
+    /// The reference engine's built-in fakes for protocols the rule gave none for (`dp_fake_defaults`).
     fn fill_defaults(&mut self) {
         for (i, f) in self.fakes.iter_mut().enumerate() {
             if f.is_empty() {
@@ -166,7 +166,7 @@ impl Rule {
     }
 }
 
-/// Which application protocol a TCP rule is for (`--filter-l7`).
+/// Which application protocol a TCP rule is for (`--nf-filter-l7`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum L7 {
     Any,
@@ -174,7 +174,7 @@ pub enum L7 {
     Http,
 }
 
-/// `--dpi-desync-autottl=delta[:min[-max]]` (zapret `parse_autottl`, `autottl_eval`).
+/// `--nf-desync-autottl=delta[:min[-max]]` (the reference engine `parse_autottl`, `autottl_eval`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoTtl {
     pub delta: i8,
@@ -183,13 +183,13 @@ pub struct AutoTtl {
 }
 
 impl AutoTtl {
-    /// `Ok(None)` for "-" (disabled). Defaults are zapret's for the desync TTL: -1, 3, 20; a bare
+    /// `Ok(None)` for "-" (disabled). Defaults are the reference engine's for the desync TTL: -1, 3, 20; a bare
     /// number is a *negative* delta unless it starts with `+`.
     pub fn parse(s: &str) -> Result<Option<AutoTtl>, String> {
         if s == "-" {
             return Ok(None);
         }
-        let bad = || format!("bad --dpi-desync-autottl \"{s}\"");
+        let bad = || format!("bad --nf-desync-autottl \"{s}\"");
         let (neg, rest) = match s.as_bytes().first() {
             Some(b'+') => (false, &s[1..]),
             Some(b'-') => (true, &s[1..]),
@@ -230,7 +230,7 @@ impl AutoTtl {
     }
 }
 
-/// zapret `hop_count_guess`: assume the sender started from 64, 128 or 255.
+/// The reference engine `hop_count_guess`: assume the sender started from 64, 128 or 255.
 pub fn hop_count_guess(ttl: u8) -> u8 {
     let orig = if ttl > 223 {
         255
@@ -244,7 +244,7 @@ pub fn hop_count_guess(ttl: u8) -> u8 {
     orig - ttl
 }
 
-/// One TCP segment of a profile (`--filter-tcp ... --new`).
+/// One TCP segment of a profile (`--nf-filter-tcp ... --nf-new`).
 #[derive(Debug)]
 pub struct TcpSpec {
     pub ports: Vec<(u16, u16)>,
@@ -287,12 +287,12 @@ impl TcpSpec {
     }
 }
 
-/// zapret's built-in fake HTTP request (`fake_http_request_default`, MIT licence).
+/// The reference engine's built-in fake HTTP request (`fake_http_request_default`, MIT licence).
 const FAKE_HTTP: &[u8] = b"GET / HTTP/1.1\r\nHost: www.iana.org\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/109.0\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\r\nAccept-Encoding: gzip, deflate, br\r\n\r\n";
 
 #[derive(Debug)]
 pub struct Plan {
-    /// WinDivert filter: the profile's `--wf-raw` (UDP) and/or one generated for the TCP rules.
+    /// WinDivert filter: the profile's `--nf-capture-raw` (UDP) and/or one generated for the TCP rules.
     pub filter: String,
     pub rules: Vec<Rule>,
     pub tcp: Vec<TcpSpec>,
@@ -370,26 +370,26 @@ impl Seg {
 
     fn finish(self, rules: &mut Vec<Rule>, tcp: &mut Vec<TcpSpec>) -> Result<(), String> {
         match (self.udp_ports, self.tcp_ports) {
-            (Some(_), Some(_)) => Err("a rule with both --filter-udp and --filter-tcp".into()),
-            (None, None) => Err("a rule without --filter-udp / --filter-tcp".into()),
+            (Some(_), Some(_)) => Err("a rule with both --nf-filter-udp and --nf-filter-tcp".into()),
+            (None, None) => Err("a rule without --nf-filter-udp / --nf-filter-tcp".into()),
             (Some(ports), None) => {
                 if let Some(o) = self.tcp_only {
                     return Err(format!("unsupported option {o}"));
                 }
                 if self.modes != ["fake"] {
-                    return Err("a rule without --dpi-desync=fake".into());
+                    return Err("a rule without --nf-desync=fake".into());
                 }
                 let mut r = self.udp;
                 if let Some(raw) = &self.l7_raw {
                     for n in raw.split(',') {
-                        let c = U7::from_name(n).ok_or_else(|| format!("unsupported option --filter-l7={raw}"))?;
+                        let c = U7::from_name(n).ok_or_else(|| format!("unsupported option --nf-filter-l7={raw}"))?;
                         r.l7 |= 1 << c as u8;
                     }
                 }
                 r.fill_defaults();
                 r.ports = ports;
                 if self.inc.is_some() && self.ips.is_some() {
-                    return Err("both --hostlist and --ipset in one rule".into());
+                    return Err("both --nf-hostlist and --nf-ipset in one rule".into());
                 }
                 r.include = self.inc;
                 r.exclude = self.exc;
@@ -407,34 +407,34 @@ impl Seg {
                 if self.quic_drop {
                     return Err("--nf-quic=drop in a TCP rule".into());
                 }
-                // winws creates a TCP flow record only on SYN and counts every captured packet,
-                // SYN included, so with --dpi-desync-cutoff=n1/n2 the first data packet is already
-                // past the cut-off (and a flow without SYN has no record: zapret then refuses to
+                // The reference engine creates a TCP flow record only on SYN and counts every captured packet,
+                // SYN included, so with --nf-desync-cutoff=n1/n2 the first data packet is already
+                // past the cut-off (and a flow without SYN has no record: the reference engine then refuses to
                 // desync). Such a rule never changes a packet.
                 let inert = match self.udp.cutoff {
                     Some(n) if n <= 2 => true,
-                    Some(_) => return Err("TCP --dpi-desync-cutoff above n2 needs flow tracking".into()),
+                    Some(_) => return Err("TCP --nf-desync-cutoff above n2 needs flow tracking".into()),
                     None => false,
                 };
                 if self.udp.any_protocol && !inert {
-                    return Err("--dpi-desync-any-protocol on TCP needs flow tracking".into());
+                    return Err("--nf-desync-any-protocol on TCP needs flow tracking".into());
                 }
                 let l7 = match self.l7_raw.as_deref() {
                     None => L7::Any,
                     Some("tls") => L7::Tls,
                     Some("http") => L7::Http,
-                    Some(o) => return Err(format!("unsupported option --filter-l7={o}")),
+                    Some(o) => return Err(format!("unsupported option --nf-filter-l7={o}")),
                 };
                 let mut rule = self.tcp;
                 rule.fool.ttl = self.udp.ttl;
                 rule.fool.ttl6 = self.udp.ttl6;
-                // `syndata` acts on the SYN, where the host name is still unknown. winws then cannot
+                // `syndata` acts on the SYN, where the host name is still unknown. The reference engine then cannot
                 // match a rule that has a host list (its IP-to-name cache is off by default), so
                 // with a list the mode never fires and only the data-stage mode remains
                 let want_syn = self.modes.iter().any(|m| m == "syndata");
                 let syndata = (want_syn && self.inc.is_none()).then(|| self.fake_syndata.clone().unwrap_or_else(|| vec![0u8; 16]));
                 if self.l7_raw.is_some() && syndata.is_some() {
-                    return Err("syndata together with --filter-l7".into()); // no L7 is known at the SYN
+                    return Err("syndata together with --nf-filter-l7".into()); // no L7 is known at the SYN
                 }
                 let fake = self.modes.iter().any(|m| m == "fake");
                 let splits: Vec<Split> = self
@@ -450,14 +450,14 @@ impl Seg {
                     })
                     .collect();
                 if self.modes.is_empty() || splits.len() > 1 {
-                    return Err("this --dpi-desync combination is not supported".into());
+                    return Err("this --nf-desync combination is not supported".into());
                 }
                 rule.split = splits.first().copied().unwrap_or(Split::None);
                 if rule.split != Split::None && rule.split != Split::HostFakeSplit && rule.positions.is_empty() {
-                    rule.positions.push(Pos::parse("2")?); // zapret's default split position
+                    rule.positions.push(Pos::parse("2")?); // The reference engine's default split position
                 }
                 if rule.split == Split::HostFakeSplit && rule.seqovl > 0 {
-                    return Err("--dpi-desync-split-seqovl with hostfakesplit".into());
+                    return Err("--nf-desync-split-seqovl with hostfakesplit".into());
                 }
                 if rule.split == Split::None && (rule.seqovl > 0 || !rule.positions.is_empty()) {
                     return Err("split options without multisplit / multidisorder".into());
@@ -467,10 +467,10 @@ impl Seg {
                     return Err("--nf-mask on a rule that sends nothing the mask could replace (no fake, no seqovl, no hostfakesplit)".into());
                 }
                 if self.inc.is_some() && self.ips.is_some() {
-                    return Err("both --hostlist and --ipset in one rule".into());
+                    return Err("both --nf-hostlist and --nf-ipset in one rule".into());
                 }
-                // zapret: the built-in blob gets rnd,rndsni,dupsid unless a --dpi-desync-fake-tls-mod
-                // was given; blobs given with --dpi-desync-fake-tls get only the mod that was set
+                // The reference engine: the built-in blob gets rnd,rndsni,dupsid unless a --nf-desync-fake-tls-mod
+                // was given; blobs given with --nf-desync-fake-tls get only the mod that was set
                 // when they were added (or the one that came right after the last of them)
                 let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos()) | 1;
                 let mut fake_tls = Vec::new();
@@ -508,8 +508,8 @@ impl Seg {
 }
 
 impl Plan {
-    /// Builds a plan from an expanded winws command line. Fails (with the reason) on anything the
-    /// native engine does not reproduce exactly, so the caller can fall back to winws.
+    /// Builds a plan from an expanded command line. Fails (with the reason) on anything the
+    /// native engine does not reproduce exactly, so the caller can report the reason.
     pub fn from_args(args: &[String], read: &dyn Fn(&str) -> io::Result<Vec<u8>>) -> Result<Plan, String> {
         let mut raw = None;
         let mut rules = Vec::new();
@@ -529,7 +529,7 @@ impl Plan {
         };
 
         for a in args {
-            if a == "--new" {
+            if a == "--nf-new" {
                 std::mem::replace(&mut seg, Seg::new()).finish(&mut rules, &mut tcp)?;
                 continue;
             }
@@ -538,11 +538,11 @@ impl Plan {
                 seg.tcp_only.get_or_insert_with(|| a.clone());
             };
             match k {
-                "--wf-raw" => raw = Some(v.to_owned()),
-                "--wf-tcp" | "--wf-udp" => {} // capture is derived from the rules themselves
-                "--filter-udp" => seg.udp_ports = Some(parse_ports(v)?),
-                "--filter-tcp" => seg.tcp_ports = Some(parse_ports(v)?),
-                "--dpi-desync" => {
+                "--nf-capture-raw" => raw = Some(v.to_owned()),
+                "--nf-capture-tcp" | "--nf-capture-udp" => {} // capture is derived from the rules themselves
+                "--nf-filter-udp" => seg.udp_ports = Some(parse_ports(v)?),
+                "--nf-filter-tcp" => seg.tcp_ports = Some(parse_ports(v)?),
+                "--nf-desync" => {
                     for m in v.split(',') {
                         if !["fake", "multisplit", "multidisorder", "fakedsplit", "fakeddisorder", "hostfakesplit", "syndata"].contains(&m) {
                             return Err(format!("unsupported option {a}"));
@@ -550,58 +550,58 @@ impl Plan {
                         seg.modes.push(m.to_owned());
                     }
                 }
-                "--dpi-desync-repeats" => {
-                    let n = v.parse().ok().filter(|n| (1..=64).contains(n)).ok_or("bad --dpi-desync-repeats")?;
+                "--nf-desync-repeats" => {
+                    let n = v.parse().ok().filter(|n| (1..=64).contains(n)).ok_or("bad --nf-desync-repeats")?;
                     seg.udp.repeats = n;
                     seg.tcp.fake_repeats = n;
                 }
                 // ---- UDP only
-                "--dpi-desync-any-protocol" => seg.udp.any_protocol = v == "1",
-                "--dpi-desync-fake-quic" | "--dpi-desync-fake-wireguard" | "--dpi-desync-fake-dht" | "--dpi-desync-fake-discord" | "--dpi-desync-fake-stun" | "--dpi-desync-fake-unknown-udp" => {
+                "--nf-desync-any-protocol" => seg.udp.any_protocol = v == "1",
+                "--nf-desync-fake-quic" | "--nf-desync-fake-wireguard" | "--nf-desync-fake-dht" | "--nf-desync-fake-discord" | "--nf-desync-fake-stun" | "--nf-desync-fake-unknown-udp" => {
                     let c = match k {
-                        "--dpi-desync-fake-quic" => U7::Quic,
-                        "--dpi-desync-fake-wireguard" => U7::Wireguard,
-                        "--dpi-desync-fake-dht" => U7::Dht,
-                        "--dpi-desync-fake-discord" => U7::Discord,
-                        "--dpi-desync-fake-stun" => U7::Stun,
+                        "--nf-desync-fake-quic" => U7::Quic,
+                        "--nf-desync-fake-wireguard" => U7::Wireguard,
+                        "--nf-desync-fake-dht" => U7::Dht,
+                        "--nf-desync-fake-discord" => U7::Discord,
+                        "--nf-desync-fake-stun" => U7::Stun,
                         _ => U7::Unknown,
                     };
                     seg.udp.fakes[c as usize].push(blob(v)?);
                     seg.udp_only.get_or_insert_with(|| a.clone());
                 }
-                "--dpi-desync-cutoff" => {
+                "--nf-desync-cutoff" => {
                     let n = v.strip_prefix('n').and_then(|n| n.parse().ok()).filter(|n| *n >= 1);
-                    seg.udp.cutoff = Some(n.ok_or("only --dpi-desync-cutoff=nN is supported")?);
+                    seg.udp.cutoff = Some(n.ok_or("only --nf-desync-cutoff=nN is supported")?);
                 }
                 // ---- TCP only
-                "--filter-l7" => seg.l7_raw = Some(v.to_owned()),
-                "--hostlist" | "--hostlist-exclude" => {
+                "--nf-filter-l7" => seg.l7_raw = Some(v.to_owned()),
+                "--nf-hostlist" | "--nf-hostlist-exclude" => {
                     let l = HostList::parse(&text(v)?);
-                    let slot = if k == "--hostlist" { &mut seg.inc } else { &mut seg.exc };
+                    let slot = if k == "--nf-hostlist" { &mut seg.inc } else { &mut seg.exc };
                     slot.get_or_insert_with(HostList::default).merge(l);
                 }
-                "--hostlist-domains" => {
+                "--nf-hostlist-domains" => {
                     let l = HostList::parse(&v.replace(',', "\n"));
                     seg.inc.get_or_insert_with(HostList::default).merge(l);
                 }
-                "--ipset" | "--ipset-exclude" => {
+                "--nf-ipset" | "--nf-ipset-exclude" => {
                     let l = IpSet::parse(&text(v)?);
-                    let slot = if k == "--ipset" { &mut seg.ips } else { &mut seg.ipx };
+                    let slot = if k == "--nf-ipset" { &mut seg.ips } else { &mut seg.ipx };
                     slot.get_or_insert_with(IpSet::default).merge(l);
                 }
-                "--dpi-desync-split-pos" => {
+                "--nf-desync-split-pos" => {
                     seg.tcp.positions = v.split(',').map(Pos::parse).collect::<Result<_, _>>()?;
                     tcp_only();
                 }
-                "--dpi-desync-split-seqovl" => {
-                    seg.tcp.seqovl = v.parse().ok().filter(|n| *n < 4096).ok_or("bad --dpi-desync-split-seqovl")?;
+                "--nf-desync-split-seqovl" => {
+                    seg.tcp.seqovl = v.parse().ok().filter(|n| *n < 4096).ok_or("bad --nf-desync-split-seqovl")?;
                     tcp_only();
                 }
-                "--dpi-desync-split-seqovl-pattern" => {
+                "--nf-desync-split-seqovl-pattern" => {
                     seg.tcp.seqovl_pattern = blob(v)?;
                     tcp_only();
                 }
-                "--dpi-desync-fakedsplit-pattern" => {
+                "--nf-desync-fakedsplit-pattern" => {
                     seg.tcp.fs_pattern = match v.strip_prefix("0x") {
                         Some(h) if !h.is_empty() && h.len() % 2 == 0 && h.chars().all(|c| c.is_ascii_hexdigit()) => {
                             (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect()
@@ -611,7 +611,7 @@ impl Plan {
                     };
                     tcp_only();
                 }
-                "--dpi-desync-fakedsplit-mod" => {
+                "--nf-desync-fakedsplit-mod" => {
                     for item in v.split(',') {
                         match item.strip_prefix("altorder=") {
                             Some(n) => seg.tcp.fs_order = n.parse().ok().filter(|n| *n <= 3).ok_or("unsupported altorder")?,
@@ -621,7 +621,7 @@ impl Plan {
                     }
                     tcp_only();
                 }
-                "--dpi-desync-hostfakesplit-mod" => {
+                "--nf-desync-hostfakesplit-mod" => {
                     for item in v.split(',') {
                         if let Some(n) = item.strip_prefix("altorder=") {
                             seg.tcp.hfs_order = n.parse().ok().filter(|n| *n <= 1).ok_or("bad altorder")?;
@@ -636,7 +636,7 @@ impl Plan {
                     }
                     tcp_only();
                 }
-                "--dpi-desync-fooling" => {
+                "--nf-desync-fooling" => {
                     for f in v.split(',') {
                         match f {
                             "ts" => seg.tcp.fool.ts = true,
@@ -647,21 +647,21 @@ impl Plan {
                     }
                     tcp_only();
                 }
-                "--dpi-desync-badseq-increment" => {
-                    seg.tcp.fool.badseq_inc = Some(v.parse().map_err(|_| "bad --dpi-desync-badseq-increment")?);
+                "--nf-desync-badseq-increment" => {
+                    seg.tcp.fool.badseq_inc = Some(v.parse().map_err(|_| "bad --nf-desync-badseq-increment")?);
                     tcp_only();
                 }
-                "--dpi-desync-fake-unknown" => {
+                "--nf-desync-fake-unknown" => {
                     seg.fake_unknown.push(blob(v)?);
                     tcp_only();
                 }
-                "--dpi-desync-fake-tls" => {
+                "--nf-desync-fake-tls" => {
                     let b = blob(v)?;
                     let m = seg.tls_mod_last.clone();
                     seg.fake_tls.push((b, m));
                     tcp_only();
                 }
-                "--dpi-desync-fake-tls-mod" => {
+                "--nf-desync-fake-tls-mod" => {
                     let m = TlsMod::parse(v)?;
                     if let Some(last) = seg.fake_tls.last_mut() {
                         last.1 = Some(m.clone());
@@ -669,11 +669,11 @@ impl Plan {
                     seg.tls_mod_last = Some(m);
                     tcp_only();
                 }
-                "--dpi-desync-autottl" => {
+                "--nf-desync-autottl" => {
                     seg.autottl = AutoTtl::parse(v)?;
                     tcp_only();
                 }
-                "--dpi-desync-fake-syndata" => {
+                "--nf-desync-fake-syndata" => {
                     seg.fake_syndata = Some(blob(v)?);
                     tcp_only();
                 }
@@ -686,9 +686,9 @@ impl Plan {
                     "fake" => seg.quic_drop = false,
                     _ => return Err(format!("bad --nf-quic={v} (drop or fake)")),
                 },
-                "--dpi-desync-ttl" => seg.udp.ttl = Some(v.parse().ok().filter(|n| *n >= 1).ok_or("bad --dpi-desync-ttl")?),
-                "--dpi-desync-ttl6" => seg.udp.ttl6 = Some(v.parse().ok().filter(|n| *n >= 1).ok_or("bad --dpi-desync-ttl6")?),
-                "--ip-id" if v == "zero" => {
+                "--nf-desync-ttl" => seg.udp.ttl = Some(v.parse().ok().filter(|n| *n >= 1).ok_or("bad --nf-desync-ttl")?),
+                "--nf-desync-ttl6" => seg.udp.ttl6 = Some(v.parse().ok().filter(|n| *n >= 1).ok_or("bad --nf-desync-ttl6")?),
+                "--nf-ip-id" if v == "zero" => {
                     seg.tcp.ip_id_zero = true;
                     tcp_only();
                 }
@@ -705,7 +705,7 @@ impl Plan {
             if s.l7 != L7::Http {
                 // A host-list rule can only be chosen once the SNI has been read, and a modern
                 // browser's ClientHello is cut by the OS into two segments with the SNI possibly in
-                // the second one (zapret collects them: `reasm`). The second segment starts with
+                // the second one (the reference engine collects them: `reasm`). The second segment starts with
                 // arbitrary bytes, so every data segment on these ports has to be seen; a rule
                 // without a host list only needs the first segment, recognised by its header.
                 // Only the first segment of a hello (starts with a TLS record header) and SMALL
@@ -912,7 +912,7 @@ pub struct Stats {
 }
 
 const FLOW_TTL_MS: u64 = 60_000;
-/// zapret `IPCACHE_LIFETIME`: 7200 s.
+/// The reference engine `IPCACHE_LIFETIME`: 7200 s.
 const IPCACHE_LIFETIME_MS: u64 = 7_200_000;
 const MAX_FLOWS: usize = 4096;
 /// The flow table is cleaned at most this often (a full scan per new flow made a busy UDP
@@ -922,7 +922,7 @@ const PURGE_EVERY_MS: u64 = 5_000;
 /// quick retransmit: the DPI state is already primed, so no new fakes.
 const QUIC_REFAKE_MS: u64 = 1000;
 
-/// zapret `RECONSTRUCT_MAX_SIZE`: a ClientHello larger than this is not collected.
+/// The reference engine `RECONSTRUCT_MAX_SIZE`: a ClientHello larger than this is not collected.
 const REASM_MAX_BYTES: usize = 16 * 1024 + 5;
 /// The OS sends the segments of one write back to back, so the rest of a ClientHello follows
 /// within microseconds; anything slower is not the case this is meant for.
@@ -945,7 +945,7 @@ struct Held {
 
 /// A TLS ClientHello that the OS cut into several TCP segments, collected until it is whole. The
 /// SNI (and so the choice of rule) may be in a later segment, and the split positions are
-/// relative to the whole message, exactly as in zapret's `reasm`.
+/// relative to the whole message, exactly as in the reference engine's `reasm`.
 struct TcpReasm {
     held: Vec<Held>,
     /// Stream bytes of the held segments, contiguous from `seq0`.
@@ -1244,10 +1244,10 @@ impl Engine {
     /// ours to change (the caller then forwards it untouched).
     /// `syndata`: the SYN is replaced by one carrying junk (the server ignores data in a SYN
     /// that is not Fast Open). The first rule whose port and address filters match decides, as in
-    /// zapret; host lists cannot match yet because the name is unknown at this point.
+    /// The reference engine; host lists cannot match yet because the name is unknown at this point.
     fn handle_syn(&mut self, pkt: &[u8], t: &Tcp, addr: &Addr, io: &mut dyn PacketIo) -> bool {
         if t.payload_off != t.end {
-            return false; // zapret: a SYN that already carries data is left alone
+            return false; // The reference engine: a SYN that already carries data is left alone
         }
         let Some(spec) = self.tcp.iter().find(|s| s.matches(t, L7::Any, None)) else { return false };
         let Some(data) = &spec.syndata else { return false };
@@ -1489,7 +1489,7 @@ impl Engine {
             flow.packets = 0;
             flow.last_quic_fake_ms = None;
         }
-        flow.packets = flow.packets.saturating_add(1); // zapret increments before testing the cutoff
+        flow.packets = flow.packets.saturating_add(1); // The reference engine increments before testing the cutoff
         flow.last_ms = now;
         let count = flow.packets;
 
@@ -1753,9 +1753,9 @@ mod tests {
         assert!(supported.contains(&"warp"), "the default WARP strategy must run on the native engine: {supported:?}");
         assert!(supported.contains(&"warp-esports") && supported.contains(&"warp-lowburst"), "{supported:?}");
         assert!(supported.contains(&"warp-esports-ttl") && supported.contains(&"warp-ttl"), "UDP TTL fakes are native now: {supported:?}");
-        assert!(Plan::from_args(&s(&["--wf-raw=x", "--filter-udp=443", "--dpi-desync=fake", "--dpi-desync-autottl=2"]), &read_stub).is_err());
-        assert!(Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=disorder2"]), &read_stub).is_err());
-        let g = Plan::from_args(&s(&["--wf-udp=443", "--filter-udp=443", "--dpi-desync=fake"]), &read_stub).unwrap();
+        assert!(Plan::from_args(&s(&["--nf-capture-raw=x", "--nf-filter-udp=443", "--nf-desync=fake", "--nf-desync-autottl=2"]), &read_stub).is_err());
+        assert!(Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=disorder2"]), &read_stub).is_err());
+        let g = Plan::from_args(&s(&["--nf-capture-udp=443", "--nf-filter-udp=443", "--nf-desync=fake"]), &read_stub).unwrap();
         assert!(g.filter.contains("udp.DstPort==443") && g.filter.contains("udp.PayloadLength>0"), "{}", g.filter);
     }
 
@@ -1774,17 +1774,17 @@ mod tests {
 
     fn tls_args() -> Vec<String> {
         s(&[
-            "--filter-tcp=443",
-            "--hostlist=BLOCKED",
-            "--dpi-desync=fake,multisplit",
-            "--dpi-desync-split-pos=1,midsld",
-            "--dpi-desync-split-seqovl=10",
-            "--dpi-desync-split-seqovl-pattern=PAT",
-            "--dpi-desync-fooling=ts",
-            "--dpi-desync-repeats=2",
-            "--dpi-desync-fake-tls=FAKE",
-            "--dpi-desync-fake-tls-mod=rnd,dupsid,sni=ya.ru",
-            "--ip-id=zero",
+            "--nf-filter-tcp=443",
+            "--nf-hostlist=BLOCKED",
+            "--nf-desync=fake,multisplit",
+            "--nf-desync-split-pos=1,midsld",
+            "--nf-desync-split-seqovl=10",
+            "--nf-desync-split-seqovl-pattern=PAT",
+            "--nf-desync-fooling=ts",
+            "--nf-desync-repeats=2",
+            "--nf-desync-fake-tls=FAKE",
+            "--nf-desync-fake-tls-mod=rnd,dupsid,sni=ya.ru",
+            "--nf-ip-id=zero",
         ])
     }
 
@@ -1797,44 +1797,44 @@ mod tests {
         assert!(t.rule.fool.ts && t.rule.ip_id_zero && t.include.as_ref().unwrap().contains("a.blocked.test"));
         assert!(plan.filter.contains("outbound and tcp") && plan.filter.contains("tcp.DstPort==443"));
         assert!(plan.filter.contains("tcp.PayloadLength>0") && plan.filter.contains("tcp.PayloadLength<=1200") && !plan.filter.contains("udp"), "a host-list rule needs the continuation segments too, but not bulk data: {}", plan.filter);
-        let plain = Plan::from_args(&s(&["--filter-tcp=443", "--ipset=IPS", "--dpi-desync=multisplit", "--dpi-desync-split-pos=1"]), &tcp_reader).unwrap();
+        let plain = Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-ipset=IPS", "--nf-desync=multisplit", "--nf-desync-split-pos=1"]), &tcp_reader).unwrap();
         assert!(plain.filter.contains("tcp.Payload[0]==0x16") && !plain.filter.contains("tcp.PayloadLength>0"), "{}", plain.filter);
     }
 
     #[test]
     fn http_rule_adds_a_port_80_clause_and_default_split() {
-        let plan = Plan::from_args(&s(&["--filter-tcp=80", "--filter-l7=http", "--dpi-desync=fake,multisplit", "--dpi-desync-split-pos=method+2", "--dpi-desync-fooling=ts"]), &tcp_reader).unwrap();
+        let plan = Plan::from_args(&s(&["--nf-filter-tcp=80", "--nf-filter-l7=http", "--nf-desync=fake,multisplit", "--nf-desync-split-pos=method+2", "--nf-desync-fooling=ts"]), &tcp_reader).unwrap();
         assert!(plan.filter.contains("tcp.DstPort==80") && plan.filter.contains("tcp.Payload[0]>=0x41"));
         assert!(!plan.filter.contains("0x16"), "an HTTP-only rule does not capture TLS");
-        let mixed = Plan::from_args(&s(&["--wf-raw=udp", "--filter-udp=443", "--dpi-desync=fake", "--new", "--filter-tcp=443", "--dpi-desync=multisplit"]), &tcp_reader).unwrap();
+        let mixed = Plan::from_args(&s(&["--nf-capture-raw=udp", "--nf-filter-udp=443", "--nf-desync=fake", "--nf-new", "--nf-filter-tcp=443", "--nf-desync=multisplit"]), &tcp_reader).unwrap();
         assert!(mixed.filter.starts_with("(udp) or (not impostor"), "{}", mixed.filter);
     }
 
     #[test]
     fn unsupported_tcp_features_are_refused_so_the_launcher_falls_back() {
         let bad = |extra: &[&str]| {
-            let mut a = s(&["--filter-tcp=443", "--dpi-desync=multisplit"]);
+            let mut a = s(&["--nf-filter-tcp=443", "--nf-desync=multisplit"]);
             a.extend(s(extra));
             Plan::from_args(&a, &tcp_reader).is_err()
         };
-        assert!(bad(&["--dpi-desync-fooling=badsum"]));
-        assert!(bad(&["--dpi-desync-cutoff=n3"]));
-        assert!(bad(&["--dpi-desync-autottl6=2"]));
-        assert!(bad(&["--filter-l7=discord"]));
-        assert!(bad(&["--hostlist=BLOCKED", "--ipset=IPS"]));
-        assert!(bad(&["--dpi-desync-fake-tls-mod=padencap"]));
-        assert!(Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=fake,fakedsplit,multisplit"]), &tcp_reader).is_err(), "two split modes");
-        assert!(bad(&["--dpi-desync-hostfakesplit-midhost=host+1"]));
-        assert!(Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=rst"]), &tcp_reader).is_err());
-        let b = Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=fake"]), &tcp_reader).unwrap();
+        assert!(bad(&["--nf-desync-fooling=badsum"]));
+        assert!(bad(&["--nf-desync-cutoff=n3"]));
+        assert!(bad(&["--nf-desync-autottl6=2"]));
+        assert!(bad(&["--nf-filter-l7=discord"]));
+        assert!(bad(&["--nf-hostlist=BLOCKED", "--nf-ipset=IPS"]));
+        assert!(bad(&["--nf-desync-fake-tls-mod=padencap"]));
+        assert!(Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=fake,fakedsplit,multisplit"]), &tcp_reader).is_err(), "two split modes");
+        assert!(bad(&["--nf-desync-hostfakesplit-midhost=host+1"]));
+        assert!(Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=rst"]), &tcp_reader).is_err());
+        let b = Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=fake"]), &tcp_reader).unwrap();
         let (blob, m) = &b.tcp[0].fake_tls[0];
-        assert_eq!((blob.len(), m.rnd, m.dupsid), (680, true, true), "built-in blob with zapret's default mods");
+        assert_eq!((blob.len(), m.rnd, m.dupsid), (680, true, true), "built-in blob with the reference engine's default mods");
         let sni = |x: &[u8]| tls::sni(x, &tls::parse(x).unwrap()).unwrap().to_owned();
         assert_ne!(sni(blob), "www.microsoft.com", "rndsni ran once at plan time");
-        let c = Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=fake", "--dpi-desync-fake-tls=FAKE"]), &tcp_reader).unwrap();
+        let c = Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=fake", "--nf-desync-fake-tls=FAKE"]), &tcp_reader).unwrap();
         assert!(!c.tcp[0].fake_tls[0].1.rnd, "a custom blob gets no default mods");
-        // two blobs, the mod written after them belongs to the last one only (zapret: tls_fake_last)
-        let two = Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=fake", "--dpi-desync-fake-tls=PAT", "--dpi-desync-fake-tls=FAKE", "--dpi-desync-fake-tls-mod=rnd"]), &tcp_reader).unwrap();
+        // two blobs, the mod written after them belongs to the last one only (the reference engine: tls_fake_last)
+        let two = Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=fake", "--nf-desync-fake-tls=PAT", "--nf-desync-fake-tls=FAKE", "--nf-desync-fake-tls-mod=rnd"]), &tcp_reader).unwrap();
         assert_eq!(two.tcp[0].fake_tls.len(), 2);
         assert!(!two.tcp[0].fake_tls[0].1.rnd && two.tcp[0].fake_tls[1].1.rnd);
     }
@@ -1853,7 +1853,7 @@ mod tests {
         assert!(!io.sent.contains(&pkt));
         let f = crate::tcp::parse_tcp(&io.sent[0]).unwrap();
         assert_eq!(f.seq, 5000, "a ts-fooled fake keeps the SEQ");
-        assert_eq!(&io.sent[0][4..6], &[0, 0], "--ip-id=zero");
+        assert_eq!(&io.sent[0][4..6], &[0, 0], "--nf-ip-id=zero");
         let fake_hello = &io.sent[0][f.payload_off..f.end];
         assert_eq!(tls::sni(fake_hello, &tls::parse(fake_hello).unwrap()), Some("ya.ru"));
         let first = crate::tcp::parse_tcp(&io.sent[2]).unwrap();
@@ -1884,8 +1884,8 @@ mod tests {
     fn ipset_include_and_exclude_select_by_destination() {
         use crate::tcp::tests::mk4;
         use crate::tls::tests::hello;
-        let inc = Plan::from_args(&s(&["--filter-tcp=443", "--ipset=IPS", "--dpi-desync=multisplit", "--dpi-desync-split-pos=1"]), &tcp_reader).unwrap();
-        let exc = Plan::from_args(&s(&["--filter-tcp=443", "--ipset-exclude=IPS", "--dpi-desync=multisplit", "--dpi-desync-split-pos=1"]), &tcp_reader).unwrap();
+        let inc = Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-ipset=IPS", "--nf-desync=multisplit", "--nf-desync-split-pos=1"]), &tcp_reader).unwrap();
+        let exc = Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-ipset-exclude=IPS", "--nf-desync=multisplit", "--nf-desync-split-pos=1"]), &tcp_reader).unwrap();
         let pkt = mk4(1, 1, &hello(Some("x.test"))); // destination 104.16.1.1
         for (plan, expect) in [(inc, 2), (exc, 1)] {
             let mut e = Engine::new(Vec::new(), 5).with_tcp(plan.tcp);
@@ -1898,7 +1898,7 @@ mod tests {
     #[test]
     fn http_request_is_split_after_two_bytes_of_the_method() {
         use crate::tcp::tests::mk4;
-        let plan = Plan::from_args(&s(&["--filter-tcp=80", "--filter-l7=http", "--dpi-desync=fake,multisplit", "--dpi-desync-split-pos=method+2", "--dpi-desync-fooling=ts", "--dpi-desync-repeats=4"]), &tcp_reader).unwrap();
+        let plan = Plan::from_args(&s(&["--nf-filter-tcp=80", "--nf-filter-l7=http", "--nf-desync=fake,multisplit", "--nf-desync-split-pos=method+2", "--nf-desync-fooling=ts", "--nf-desync-repeats=4"]), &tcp_reader).unwrap();
         let req = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
         let mut pkt = mk4(100, 1, req);
         pkt[22..24].copy_from_slice(&80u16.to_be_bytes());
@@ -1925,7 +1925,7 @@ mod tests {
     // ------------------------------------------------------------------------- UDP, per protocol
 
     fn udp_plan(extra: &[&str]) -> Vec<Rule> {
-        let mut a = s(&["--wf-raw=x"]);
+        let mut a = s(&["--nf-capture-raw=x"]);
         a.extend(s(extra));
         Plan::from_args(&a, &tcp_reader).unwrap().rules
     }
@@ -1943,7 +1943,7 @@ mod tests {
 
     #[test]
     fn several_fake_quic_blobs_go_out_in_order_each_repeated() {
-        let rules = udp_plan(&["--filter-udp=443", "--dpi-desync=fake", "--dpi-desync-repeats=2", "--dpi-desync-fake-quic=PAT", "--dpi-desync-fake-quic=FAKE"]);
+        let rules = udp_plan(&["--nf-filter-udp=443", "--nf-desync=fake", "--nf-desync-repeats=2", "--nf-desync-fake-quic=PAT", "--nf-desync-fake-quic=FAKE"]);
         let orig = udp4(50000, 443, 64, 7, &sample_initial(1200));
         let sent = run_udp(rules, &orig);
         assert_eq!(sent.len(), 5, "2 blobs x 2 repeats + the original");
@@ -1957,8 +1957,8 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_without_fakes_uses_zaprets_defaults_per_protocol() {
-        let rules = udp_plan(&["--filter-udp=443,4500", "--dpi-desync=fake", "--dpi-desync-any-protocol=1", "--dpi-desync-fake-unknown-udp=PAT"]);
+    fn a_rule_without_fakes_uses_reference_defaults_per_protocol() {
+        let rules = udp_plan(&["--nf-filter-udp=443,4500", "--nf-desync=fake", "--nf-desync-any-protocol=1", "--nf-desync-fake-unknown-udp=PAT"]);
         // QUIC Initial: built-in 620 bytes, first byte 0x40
         let q = run_udp(rules.clone(), &udp4(50000, 443, 64, 7, &sample_initial(1200)));
         assert_eq!(udp_payload(&q[0]).len(), 620);
@@ -1976,7 +1976,7 @@ mod tests {
 
     #[test]
     fn udp_ttl_applies_to_ipv4_fakes_only_not_to_the_original() {
-        let rules = udp_plan(&["--filter-udp=443", "--dpi-desync=fake", "--dpi-desync-repeats=1", "--dpi-desync-ttl=5", "--dpi-desync-fake-quic=FAKE"]);
+        let rules = udp_plan(&["--nf-filter-udp=443", "--nf-desync=fake", "--nf-desync-repeats=1", "--nf-desync-ttl=5", "--nf-desync-fake-quic=FAKE"]);
         let orig = udp4(50000, 443, 64, 7, &sample_initial(1200));
         let sent = run_udp(rules, &orig);
         assert_eq!((sent[0][8], sent[1][8]), (5, 64));
@@ -1985,7 +1985,7 @@ mod tests {
 
     #[test]
     fn l7_filter_selects_discord_and_stun_and_ignores_everything_else() {
-        let rules = udp_plan(&["--filter-udp=1000-65535", "--filter-l7=discord,stun", "--dpi-desync=fake", "--dpi-desync-repeats=3", "--dpi-desync-fake-discord=PAT", "--dpi-desync-fake-stun=FAKE"]);
+        let rules = udp_plan(&["--nf-filter-udp=1000-65535", "--nf-filter-l7=discord,stun", "--nf-desync=fake", "--nf-desync-repeats=3", "--nf-desync-fake-discord=PAT", "--nf-desync-fake-stun=FAKE"]);
         let mut discord = vec![0u8; 74];
         discord[1] = 1;
         discord[3] = 70;
@@ -2005,8 +2005,8 @@ mod tests {
 
     #[test]
     fn udp_ipset_selects_by_destination() {
-        let inc = udp_plan(&["--filter-udp=443", "--ipset=IPS", "--dpi-desync=fake", "--dpi-desync-fake-quic=PAT"]);
-        let exc = udp_plan(&["--filter-udp=443", "--ipset-exclude=IPS", "--dpi-desync=fake", "--dpi-desync-fake-quic=PAT"]);
+        let inc = udp_plan(&["--nf-filter-udp=443", "--nf-ipset=IPS", "--nf-desync=fake", "--nf-desync-fake-quic=PAT"]);
+        let exc = udp_plan(&["--nf-filter-udp=443", "--nf-ipset-exclude=IPS", "--nf-desync=fake", "--nf-desync-fake-quic=PAT"]);
         let to_listed = udp4(50000, 443, 64, 7, &sample_initial(1200));
         let mut to_other = to_listed.clone();
         to_other[16..20].copy_from_slice(&[8, 8, 8, 8]);
@@ -2025,7 +2025,7 @@ mod tests {
 
     #[test]
     fn quic_hostlist_rule_fakes_only_listed_hosts_and_builds_a_narrow_filter() {
-        let a = &["--filter-udp=443", "--hostlist-domains=example.com", "--dpi-desync=fake", "--dpi-desync-repeats=2", "--dpi-desync-fake-quic=PAT"];
+        let a = &["--nf-filter-udp=443", "--nf-hostlist-domains=example.com", "--nf-desync=fake", "--nf-desync-repeats=2", "--nf-desync-fake-quic=PAT"];
         let plan = Plan::from_args(&s(a), &tcp_reader).unwrap();
         assert!(plan.filter.contains("udp.DstPort==443") && plan.filter.contains("udp.Payload[0]>=0xC0"), "{}", plan.filter);
         let listed = udp4(50000, 443, 64, 7, QV1);
@@ -2039,10 +2039,10 @@ mod tests {
 
     #[test]
     fn quic_hostlist_exclude_now_works_on_the_decrypted_sni() {
-        let exc = Plan::from_args(&s(&["--filter-udp=443", "--hostlist-exclude-domains=x", "--dpi-desync=fake", "--dpi-desync-fake-quic=PAT"]), &tcp_reader);
+        let exc = Plan::from_args(&s(&["--nf-filter-udp=443", "--nf-hostlist-exclude-domains=x", "--nf-desync=fake", "--nf-desync-fake-quic=PAT"]), &tcp_reader);
         assert!(exc.is_err(), "unknown option");
-        let mut a = s(&["--filter-udp=443", "--hostlist-exclude=BLOCKED", "--dpi-desync=fake", "--dpi-desync-fake-quic=PAT"]);
-        a.insert(0, "--wf-raw=x".into());
+        let mut a = s(&["--nf-filter-udp=443", "--nf-hostlist-exclude=BLOCKED", "--nf-desync=fake", "--nf-desync-fake-quic=PAT"]);
+        a.insert(0, "--nf-capture-raw=x".into());
         let rules = Plan::from_args(&a, &tcp_reader).unwrap().rules;
         let blocked = udp4(50000, 443, 64, 7, QSPLIT); // www.blocked.test: subdomain of the excluded blocked.test
         let fine = udp4(50000, 443, 64, 7, QV1);
@@ -2053,7 +2053,7 @@ mod tests {
     // ------------------------------------------------------------------------- autottl, syndata
 
     #[test]
-    fn autottl_parse_and_eval_follow_zapret() {
+    fn autottl_parse_and_eval_follow_reference() {
         assert_eq!(AutoTtl::parse("2").unwrap(), Some(AutoTtl { delta: -2, min: 3, max: 20 }));
         assert_eq!(AutoTtl::parse("+2").unwrap(), Some(AutoTtl { delta: 2, min: 3, max: 20 }));
         assert_eq!(AutoTtl::parse("3:5-9").unwrap(), Some(AutoTtl { delta: -3, min: 5, max: 9 }));
@@ -2089,7 +2089,7 @@ mod tests {
     fn autottl_fakes_use_the_hop_count_learned_from_the_syn_ack() {
         use crate::tcp::tests::mk4;
         use crate::tls::tests::hello;
-        let args = s(&["--filter-tcp=443", "--dpi-desync=fake,multisplit", "--dpi-desync-split-pos=1", "--dpi-desync-fake-tls=FAKE", "--dpi-desync-autottl=2", "--dpi-desync-fooling=ts"]);
+        let args = s(&["--nf-filter-tcp=443", "--nf-desync=fake,multisplit", "--nf-desync-split-pos=1", "--nf-desync-fake-tls=FAKE", "--nf-desync-autottl=2", "--nf-desync-fooling=ts"]);
         let plan = Plan::from_args(&args, &tcp_reader).unwrap();
         assert!(plan.filter.contains("inbound and tcp and tcp.Syn and tcp.Ack") && plan.filter.contains("tcp.SrcPort==443"), "{}", plan.filter);
         let mut e = Engine::new(Vec::new(), 5).with_tcp(plan.tcp);
@@ -2105,7 +2105,7 @@ mod tests {
         io.sent.clear();
         e.handle(&ch, &Addr::default(), 2_000, &mut io);
         assert_eq!((io.sent[0][8], io.sent[1][8], io.sent[2][8]), (10, 64, 64));
-        // the entry expires after zapret's two hours
+        // the entry expires after the reference engine's two hours
         io.sent.clear();
         e.handle(&ch, &Addr::default(), 2_000 + 7_300_000, &mut io);
         assert_eq!(io.sent[0][8], 64);
@@ -2113,13 +2113,13 @@ mod tests {
 
     #[test]
     fn syndata_with_a_host_list_never_fires_on_the_syn_so_only_the_data_stage_remains() {
-        let ok = Plan::from_args(&s(&["--filter-tcp=2053,8443", "--hostlist-domains=discord.media", "--dpi-desync=syndata,multidisorder"]), &tcp_reader).unwrap();
+        let ok = Plan::from_args(&s(&["--nf-filter-tcp=2053,8443", "--nf-hostlist-domains=discord.media", "--nf-desync=syndata,multidisorder"]), &tcp_reader).unwrap();
         assert!(ok.tcp[0].rule.split == Split::Multidisorder && !ok.tcp[0].fake);
         assert!(!ok.filter.contains("tcp.Syn and tcp.PayloadLength"), "no SYN capture is needed: {}", ok.filter);
-        let any = Plan::from_args(&s(&["--filter-tcp=2053", "--dpi-desync=syndata,multidisorder"]), &tcp_reader).unwrap();
-        assert_eq!(any.tcp[0].syndata, Some(vec![0u8; 16]), "zapret's default is 16 zero bytes");
+        let any = Plan::from_args(&s(&["--nf-filter-tcp=2053", "--nf-desync=syndata,multidisorder"]), &tcp_reader).unwrap();
+        assert_eq!(any.tcp[0].syndata, Some(vec![0u8; 16]), "the reference engine's default is 16 zero bytes");
         assert!(any.filter.contains("tcp.Syn and tcp.Ack==0"), "{}", any.filter);
-        assert!(Plan::from_args(&s(&["--filter-tcp=2053", "--filter-l7=tls", "--dpi-desync=syndata"]), &tcp_reader).is_err());
+        assert!(Plan::from_args(&s(&["--nf-filter-tcp=2053", "--nf-filter-l7=tls", "--nf-desync=syndata"]), &tcp_reader).is_err());
     }
 
     fn syn_packet(options: &[u8]) -> Vec<u8> {
@@ -2136,7 +2136,7 @@ mod tests {
 
     #[test]
     fn syndata_replaces_the_syn_with_one_that_carries_junk_and_repeats_it() {
-        let plan = Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=syndata,multisplit", "--dpi-desync-split-pos=1", "--dpi-desync-repeats=3"]), &tcp_reader).unwrap();
+        let plan = Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=syndata,multisplit", "--nf-desync-split-pos=1", "--nf-desync-repeats=3"]), &tcp_reader).unwrap();
         let mut e = Engine::new(Vec::new(), 5).with_tcp(plan.tcp);
         let mut io = Mock::default();
         let syn = syn_packet(&[2, 4, 5, 0xb4, 1, 3, 3, 8]); // MSS 1460, NOP, WS 8
@@ -2312,7 +2312,7 @@ mod tests {
     }
 
     fn quic_rules() -> Vec<Rule> {
-        let a = &["--wf-raw=x", "--filter-udp=443", "--hostlist-domains=example.org", "--dpi-desync=fake", "--dpi-desync-repeats=2", "--dpi-desync-fake-quic=PAT"];
+        let a = &["--nf-capture-raw=x", "--nf-filter-udp=443", "--nf-hostlist-domains=example.org", "--nf-desync=fake", "--nf-desync-repeats=2", "--nf-desync-fake-quic=PAT"];
         Plan::from_args(&s(a), &tcp_reader).unwrap().rules
     }
 
@@ -2356,15 +2356,15 @@ mod tests {
     // ------------------------------------------------------------------------ QUIC drop
 
     fn quic_drop_rules(extra: &[&str]) -> Vec<Rule> {
-        let mut a = vec!["--wf-raw=x", "--filter-udp=443"];
+        let mut a = vec!["--nf-capture-raw=x", "--nf-filter-udp=443"];
         a.extend_from_slice(extra);
-        a.extend_from_slice(&["--dpi-desync=fake", "--dpi-desync-repeats=2", "--dpi-desync-fake-quic=PAT", "--nf-quic=drop"]);
+        a.extend_from_slice(&["--nf-desync=fake", "--nf-desync-repeats=2", "--nf-desync-fake-quic=PAT", "--nf-quic=drop"]);
         Plan::from_args(&s(&a), &tcp_reader).unwrap().rules
     }
 
     #[test]
     fn a_drop_rule_swallows_the_quic_hello_of_a_listed_host_even_when_it_came_in_two_datagrams() {
-        let rules = quic_drop_rules(&["--hostlist-domains=example.org"]);
+        let rules = quic_drop_rules(&["--nf-hostlist-domains=example.org"]);
         assert!(rules[0].drop_quic);
         let (d1, d2) = quic_pair("late.example.org");
         let mut e = Engine::new(rules, 3);
@@ -2378,7 +2378,7 @@ mod tests {
     #[test]
     fn a_drop_rule_lets_unlisted_hosts_and_other_udp_through_untouched() {
         let (d1, d2) = quic_pair("late.other.test");
-        let mut e = Engine::new(quic_drop_rules(&["--hostlist-domains=example.org"]), 3);
+        let mut e = Engine::new(quic_drop_rules(&["--nf-hostlist-domains=example.org"]), 3);
         let mut io = Mock::default();
         e.handle(&d1, &Addr::default(), 0, &mut io);
         e.handle(&d2, &Addr::default(), 1, &mut io);
@@ -2402,7 +2402,7 @@ mod tests {
     #[test]
     fn the_first_matching_rule_decides_so_a_fake_rule_in_front_keeps_its_quic() {
         // rule 1 (fake, no drop) selects the datagram first: the later drop rule never sees it
-        let a = s(&["--wf-raw=x", "--filter-udp=443", "--dpi-desync=fake", "--dpi-desync-repeats=1", "--new", "--filter-udp=443", "--dpi-desync=fake", "--nf-quic=drop"]);
+        let a = s(&["--nf-capture-raw=x", "--nf-filter-udp=443", "--nf-desync=fake", "--nf-desync-repeats=1", "--nf-new", "--nf-filter-udp=443", "--nf-desync=fake", "--nf-quic=drop"]);
         let rules = Plan::from_args(&a, &tcp_reader).unwrap().rules;
         let orig = udp4(50000, 443, 128, 0x1234, &sample_initial(1200));
         let sent = run_udp(rules, &orig);
@@ -2412,9 +2412,9 @@ mod tests {
 
     #[test]
     fn nf_quic_is_validated() {
-        assert!(Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=multisplit", "--dpi-desync-split-pos=1", "--nf-quic=drop"]), &tcp_reader).is_err(), "QUIC is not TCP");
-        assert!(Plan::from_args(&s(&["--wf-raw=x", "--filter-udp=443", "--dpi-desync=fake", "--nf-quic=maybe"]), &tcp_reader).is_err());
-        let ok = Plan::from_args(&s(&["--wf-raw=x", "--filter-udp=443", "--dpi-desync=fake", "--nf-quic=fake"]), &tcp_reader).unwrap();
+        assert!(Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=multisplit", "--nf-desync-split-pos=1", "--nf-quic=drop"]), &tcp_reader).is_err(), "QUIC is not TCP");
+        assert!(Plan::from_args(&s(&["--nf-capture-raw=x", "--nf-filter-udp=443", "--nf-desync=fake", "--nf-quic=maybe"]), &tcp_reader).is_err());
+        let ok = Plan::from_args(&s(&["--nf-capture-raw=x", "--nf-filter-udp=443", "--nf-desync=fake", "--nf-quic=fake"]), &tcp_reader).unwrap();
         assert!(!ok.rules[0].drop_quic);
     }
 
@@ -2451,7 +2451,7 @@ mod tests {
 
     #[test]
     fn a_masked_quic_rule_sends_a_different_valid_initial_for_every_repeat() {
-        let rules = udp_plan(&["--filter-udp=443", "--dpi-desync=fake", "--dpi-desync-repeats=4", "--dpi-desync-fake-quic=PAT", "--dpi-desync-ttl=5", "--nf-mask=firefox,ya.ru,vk.com"]);
+        let rules = udp_plan(&["--nf-filter-udp=443", "--nf-desync=fake", "--nf-desync-repeats=4", "--nf-desync-fake-quic=PAT", "--nf-desync-ttl=5", "--nf-mask=firefox,ya.ru,vk.com"]);
         assert!(rules[0].mask.is_some());
         let orig = udp4(50000, 443, 128, 0x1234, &sample_initial(1200));
         let sent = run_udp(rules, &orig);
@@ -2471,7 +2471,7 @@ mod tests {
 
     #[test]
     fn a_masked_rule_keeps_the_number_of_fakes_of_the_unmasked_one() {
-        let args = ["--filter-udp=443", "--dpi-desync=fake", "--dpi-desync-repeats=3", "--dpi-desync-fake-quic=PAT", "--dpi-desync-fake-quic=FAKE"];
+        let args = ["--nf-filter-udp=443", "--nf-desync=fake", "--nf-desync-repeats=3", "--nf-desync-fake-quic=PAT", "--nf-desync-fake-quic=FAKE"];
         let orig = udp4(50000, 443, 128, 1, &sample_initial(1200));
         let plain = run_udp(udp_plan(&args), &orig).len();
         let mut m = args.to_vec();
@@ -2482,7 +2482,7 @@ mod tests {
     #[test]
     fn a_masked_http_rule_sends_a_browser_like_request_for_a_pool_host() {
         use crate::tcp::tests::mk4;
-        let plan = Plan::from_args(&s(&["--filter-tcp=80", "--filter-l7=http", "--dpi-desync=fake,multisplit", "--dpi-desync-split-pos=method+2", "--dpi-desync-fooling=ts", "--dpi-desync-repeats=2", "--nf-mask=ya.ru,vk.com"]), &tcp_reader).unwrap();
+        let plan = Plan::from_args(&s(&["--nf-filter-tcp=80", "--nf-filter-l7=http", "--nf-desync=fake,multisplit", "--nf-desync-split-pos=method+2", "--nf-desync-fooling=ts", "--nf-desync-repeats=2", "--nf-mask=ya.ru,vk.com"]), &tcp_reader).unwrap();
         let mut pkt = mk4(100, 1, b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n");
         pkt[22..24].copy_from_slice(&80u16.to_be_bytes());
         let mut e = Engine::new(Vec::new(), 5).with_tcp(plan.tcp);
@@ -2492,14 +2492,14 @@ mod tests {
         let t = crate::tcp::parse_tcp(&io.sent[0]).unwrap();
         let fake = String::from_utf8(io.sent[0][t.payload_off..t.end].to_vec()).unwrap();
         assert!(fake.starts_with("GET / HTTP/1.1\r\nHost: ya.ru\r\n") || fake.starts_with("GET / HTTP/1.1\r\nHost: vk.com\r\n"), "{fake}");
-        assert!(fake.contains("User-Agent: Mozilla/5.0") && !fake.contains("iana.org"), "not zapret's fixed request");
+        assert!(fake.contains("User-Agent: Mozilla/5.0") && !fake.contains("iana.org"), "not the reference engine's fixed request");
     }
 
     #[test]
     fn a_masked_multisplit_overlaps_with_a_fresh_fake_hello_every_time() {
         use crate::tcp::tests::mk4;
         use crate::tls::tests::hello;
-        let plan = Plan::from_args(&s(&["--filter-tcp=443", "--hostlist=BLOCKED", "--dpi-desync=multisplit", "--dpi-desync-split-pos=1", "--dpi-desync-split-seqovl=681", "--dpi-desync-split-seqovl-pattern=PAT", "--nf-mask=chrome,vk.com,mail.ru"]), &tcp_reader).unwrap();
+        let plan = Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-hostlist=BLOCKED", "--nf-desync=multisplit", "--nf-desync-split-pos=1", "--nf-desync-split-seqovl=681", "--nf-desync-split-seqovl-pattern=PAT", "--nf-mask=chrome,vk.com,mail.ru"]), &tcp_reader).unwrap();
         let ch = hello(Some("www.blocked.test"));
         let mut e = Engine::new(Vec::new(), 5).with_tcp(plan.tcp);
         let mut seen = std::collections::HashSet::new();
@@ -2526,7 +2526,7 @@ mod tests {
     fn a_masked_hostfakesplit_draws_the_fake_host_from_the_pool() {
         use crate::tcp::tests::mk4;
         use crate::tls::tests::hello;
-        let plan = Plan::from_args(&s(&["--filter-tcp=443", "--hostlist=BLOCKED", "--dpi-desync=hostfakesplit", "--dpi-desync-fooling=ts", "--dpi-desync-hostfakesplit-mod=host=ya.ru", "--nf-mask=firefox,www.vk.com,www.mail.ru"]), &tcp_reader).unwrap();
+        let plan = Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-hostlist=BLOCKED", "--nf-desync=hostfakesplit", "--nf-desync-fooling=ts", "--nf-desync-hostfakesplit-mod=host=ya.ru", "--nf-mask=firefox,www.vk.com,www.mail.ru"]), &tcp_reader).unwrap();
         let ch = hello(Some("www.blocked.test"));
         let mut e = Engine::new(Vec::new(), 9).with_tcp(plan.tcp);
         let mut hosts = std::collections::HashSet::new();
@@ -2567,9 +2567,9 @@ mod tests {
 
     #[test]
     fn masking_needs_something_to_mask_and_a_valid_pool() {
-        assert!(Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=multisplit", "--dpi-desync-split-pos=1", "--nf-mask=ya.ru"]), &tcp_reader).is_err(), "a split-only rule sends no fakes");
-        assert!(Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=fake", "--nf-mask=nodot"]), &tcp_reader).is_err());
-        assert!(Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=fake", "--nf-mask=chrome"]), &tcp_reader).is_err(), "no host name");
-        assert!(Plan::from_args(&s(&["--filter-tcp=443", "--dpi-desync=fake", "--nf-mask=ya.ru"]), &tcp_reader).is_ok());
+        assert!(Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=multisplit", "--nf-desync-split-pos=1", "--nf-mask=ya.ru"]), &tcp_reader).is_err(), "a split-only rule sends no fakes");
+        assert!(Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=fake", "--nf-mask=nodot"]), &tcp_reader).is_err());
+        assert!(Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=fake", "--nf-mask=chrome"]), &tcp_reader).is_err(), "no host name");
+        assert!(Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=fake", "--nf-mask=ya.ru"]), &tcp_reader).is_ok());
     }
 }

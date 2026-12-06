@@ -378,7 +378,7 @@ pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, r: &mut u3
 // ------------------------------------------------------------------------------- the fakes
 
 /// A masked fake ClientHello (a whole TLS record) for the connection whose real hello is `real`.
-/// Like zapret's `dupsid` it reuses the real session id when both have the same length, so the
+/// Like the reference engine's `dupsid` it reuses the real session id when both have the same length, so the
 /// fake and the real hello of one connection agree on it.
 pub fn tls_fake(m: &Mask, real: &[u8], r: &mut u32) -> Vec<u8> {
     let b = m.browser(r);

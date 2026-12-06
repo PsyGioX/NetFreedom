@@ -74,8 +74,8 @@ impl StartArgs {
                 }
                 "--tcp" => a.tcp = Some(value("--tcp")?),
                 "--udp" => a.udp = Some(value("--udp")?),
-                // accepted so that old shortcuts keep working; there is no separate engine window now
-                "--show-winws" | "--native" => {}
+                // accepted so that old shortcuts keep working; the engine always runs in-process
+                "--native" => {}
                 "--no-probe" => a.no_probe = true,
                 "--bypass" => a.bypass = true,
                 "--headless" => a.headless = true,

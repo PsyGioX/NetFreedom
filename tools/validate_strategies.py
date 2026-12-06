@@ -23,6 +23,7 @@ fake/list files. It checks syntax only - whether a strategy WORKS on a provider 
   python3 tools/validate_strategies.py [dist/linux]
 """
 import os, subprocess, sys
+from optnames import to_nfqws
 
 root = sys.argv[1] if len(sys.argv) > 1 else "dist/linux"
 nfqws = os.path.abspath(os.path.join(root, "bin", "linux-x86_64", "nfqws"))
@@ -31,7 +32,7 @@ dump = subprocess.run(["target/debug/examples/dump_args", bin_dir, lists], captu
 bad = 0
 for line in dump.splitlines():
     name, kind, rest = line.split("|", 2)
-    r = subprocess.run([nfqws, "--dry-run", "--qnum=200", "--dpi-desync-fwmark=0x40000000", *rest.split("\x1f")], capture_output=True, text=True, cwd=bin_dir)
+    r = subprocess.run([nfqws, "--dry-run", "--qnum=200", to_nfqws("--nf-desync-fwmark=0x40000000"), *[to_nfqws(x) or x for x in rest.split("\x1f")]], capture_output=True, text=True, cwd=bin_dir)
     print(("OK   " if r.returncode == 0 else "FAIL ") + f"{name} ({kind})" + ("" if r.returncode == 0 else "\n     " + (r.stdout + r.stderr).strip()[-300:]))
     bad += r.returncode != 0
 sys.exit(1 if bad else 0)

@@ -15,20 +15,20 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! `--dpi-desync-fake-tls-mod` for the native engine, following zapret v72.9 (`nfq/nfqws.c`
+//! `--nf-desync-fake-tls-mod` for the native engine, following the reference implementation (`nfq/nfqws.c`
 //! `onetime_tls_mod_blob`, `nfq/desync.c` `runtime_tls_mod`).
 //!
-//! Two stages, like in zapret:
+//! Two stages, like in the reference engine:
 //!   * once, when the plan is built ([`prepare`]): `sni=<host>` and `rndsni` rewrite the blob and
 //!     fix every length field (record, handshake, extensions, server_name extension, list, name);
 //!   * per packet ([`apply`]): `rnd` randomises the Random and the session id (same length),
 //!     `dupsid` copies the real session id, but only when both have the same length.
 //!
-//! `padencap` is not implemented; the plan parser refuses it so the launcher falls back to winws.
+//! `padencap` is not implemented; the plan parser refuses it and the launcher reports the reason.
 
 use crate::tls;
 
-/// zapret's built-in fake ClientHello (SNI www.microsoft.com, 680 bytes, MIT licence, see
+/// The reference engine's built-in fake ClientHello (SNI www.microsoft.com, 680 bytes, MIT licence, see
 /// THIRD-PARTY-NOTICES.md).
 pub const DEFAULT_FAKE_TLS: &[u8] = include_bytes!("data/fake_tls_default.bin");
 
@@ -51,14 +51,14 @@ impl TlsMod {
                 "rndsni" => m.rndsni = true,
                 _ => match item.strip_prefix("sni=") {
                     Some(h) if !h.is_empty() && h.len() < 200 && h.is_ascii() => m.sni = Some(h.to_owned()),
-                    _ => return Err(format!("unsupported --dpi-desync-fake-tls-mod item \"{item}\"")),
+                    _ => return Err(format!("unsupported --nf-desync-fake-tls-mod item \"{item}\"")),
                 },
             }
         }
         Ok(m)
     }
 
-    /// What zapret applies to its built-in blob when the rule says nothing: `rnd,rndsni,dupsid`.
+    /// What the reference engine applies to its built-in blob when the rule says nothing: `rnd,rndsni,dupsid`.
     pub fn builtin_default() -> TlsMod {
         TlsMod { rnd: true, dupsid: true, rndsni: true, sni: None }
     }
@@ -186,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn the_builtin_blob_is_zaprets_and_valid() {
+    fn the_builtin_blob_is_reference_and_valid() {
         assert_eq!(DEFAULT_FAKE_TLS.len(), 680);
         consistent(DEFAULT_FAKE_TLS);
         let h = parse(DEFAULT_FAKE_TLS).unwrap();
@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(&out[44..76], &[9u8; 32]);
         assert_ne!(&out[11..43], &fake[11..43]);
         assert_eq!(out.len(), fake.len());
-        // different length: zapret keeps the (random) session id of the fake
+        // different length: the reference engine keeps the (random) session id of the fake
         let short = hello_sid(Some("a.example.com"), &[3u8; 8]);
         let out = apply(&short, &m, &real, &mut 99);
         assert_eq!(out[43], 8);

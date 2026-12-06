@@ -62,197 +62,197 @@ WFRAW = (
 # list-social.txt (Instagram/Meta, X/Twitter, Telegram, WhatsApp) and list-dev.txt (Vercel, Netlify:
 # blocked by Roskomnadzor in 2026) are ours: they ship with the package
 HOSTS_GENERAL = [
-    "--hostlist={LISTS}list-general.txt", "--hostlist={LISTS}list-general-user.txt",
-    "--hostlist={LISTS}list-social.txt", "--hostlist={LISTS}list-dev.txt",
+    "--nf-hostlist={LISTS}list-general.txt", "--nf-hostlist={LISTS}list-general-user.txt",
+    "--nf-hostlist={LISTS}list-social.txt", "--nf-hostlist={LISTS}list-dev.txt",
 ]
 EXCLUDES = [
-    "--hostlist-exclude={LISTS}list-exclude.txt",
-    "--hostlist-exclude={LISTS}list-exclude-user.txt",
-    "--ipset-exclude={LISTS}ipset-exclude.txt",
-    "--ipset-exclude={LISTS}ipset-exclude-user.txt",
+    "--nf-hostlist-exclude={LISTS}list-exclude.txt",
+    "--nf-hostlist-exclude={LISTS}list-exclude-user.txt",
+    "--nf-ipset-exclude={LISTS}ipset-exclude.txt",
+    "--nf-ipset-exclude={LISTS}ipset-exclude-user.txt",
 ]
-IPSET_ALL = ["--ipset={LISTS}ipset-all.txt"]
+IPSET_ALL = ["--nf-ipset={LISTS}ipset-all.txt"]
 # Telegram data-centre ranges (the desktop/mobile clients connect to IPs, there is no host name to match)
-IPSET_SOCIAL = ["--ipset={LISTS}ipset-social.txt"]
+IPSET_SOCIAL = ["--nf-ipset={LISTS}ipset-social.txt"]
 
 # ------------------------------------------------------------------------ TLS techniques
-# Every technique is a list of winws arguments applied to a TLS-bearing TCP flow.
-MOD = lambda sni: f"--dpi-desync-fake-tls-mod=rnd,dupsid,sni={sni}"
+# Every technique is a list of nfqws arguments applied to a TLS-bearing TCP flow.
+MOD = lambda sni: f"--nf-desync-fake-tls-mod=rnd,dupsid,sni={sni}"
 TECH = {
     # fake + overlapping split: the fake ClientHello carries a harmless SNI, the real one is
     # split at byte 1 with 681 bytes of overlap (the size of the Google ClientHello pattern).
     "fakesplit": [
-        "--dpi-desync=fake,multisplit", "--dpi-desync-split-seqovl=681", "--dpi-desync-split-pos=1",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=8",
-        f"--dpi-desync-split-seqovl-pattern={GOOGLE_TLS}", MOD("www.google.com"),
+        "--nf-desync=fake,multisplit", "--nf-desync-split-seqovl=681", "--nf-desync-split-pos=1",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=8",
+        f"--nf-desync-split-seqovl-pattern={GOOGLE_TLS}", MOD("www.google.com"),
     ],
     # no fake packets at all: nothing for a "fake ban" to react to
     "split": [
-        "--dpi-desync=multisplit", "--dpi-desync-split-seqovl=681", "--dpi-desync-split-pos=1",
-        f"--dpi-desync-split-seqovl-pattern={GOOGLE_TLS}",
+        "--nf-desync=multisplit", "--nf-desync-split-seqovl=681", "--nf-desync-split-pos=1",
+        f"--nf-desync-split-seqovl-pattern={GOOGLE_TLS}",
     ],
     "sni-split": [
-        "--dpi-desync=multisplit", "--dpi-desync-split-pos=2,sniext+1",
-        "--dpi-desync-split-seqovl=679", f"--dpi-desync-split-seqovl-pattern={GOOGLE_TLS}",
+        "--nf-desync=multisplit", "--nf-desync-split-pos=2,sniext+1",
+        "--nf-desync-split-seqovl=679", f"--nf-desync-split-seqovl-pattern={GOOGLE_TLS}",
     ],
     # a Russian host name in the fake: TSPU does not throttle what it believes is domestic traffic
     "hostfake": [
-        "--dpi-desync=fake,hostfakesplit", "--dpi-desync-hostfakesplit-mod=host=ya.ru,altorder=1",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=5", MOD("ya.ru"),
+        "--nf-desync=fake,hostfakesplit", "--nf-desync-hostfakesplit-mod=host=ya.ru,altorder=1",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=5", MOD("ya.ru"),
     ],
     "disorder": [
-        "--dpi-desync=fake,multidisorder", "--dpi-desync-split-pos=1,midsld",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=6", MOD("www.google.com"),
+        "--nf-desync=fake,multidisorder", "--nf-desync-split-pos=1,midsld",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=6", MOD("www.google.com"),
     ],
-    "syndata": ["--dpi-desync=syndata,multidisorder"],
+    "syndata": ["--nf-desync=syndata,multidisorder"],
     # fakes that expire before the server: the target never sees the junk
     "ttl": [
-        "--dpi-desync=fake,fakedsplit", "--dpi-desync-autottl=2", "--dpi-desync-repeats=6",
-        "--dpi-desync-fakedsplit-pattern=0x00", MOD("www.google.com"),
+        "--nf-desync=fake,fakedsplit", "--nf-desync-autottl=2", "--nf-desync-repeats=6",
+        "--nf-desync-fakedsplit-pattern=0x00", MOD("www.google.com"),
     ],
     # sequence number in the FUTURE (never in the past, see rule 4)
     "seqfake": [
-        "--dpi-desync=fake,multisplit", "--dpi-desync-split-seqovl=681", "--dpi-desync-split-pos=1",
-        "--dpi-desync-fooling=badseq", "--dpi-desync-badseq-increment=10000000",
-        "--dpi-desync-repeats=8", f"--dpi-desync-split-seqovl-pattern={GOOGLE_TLS}", MOD("www.google.com"),
+        "--nf-desync=fake,multisplit", "--nf-desync-split-seqovl=681", "--nf-desync-split-pos=1",
+        "--nf-desync-fooling=badseq", "--nf-desync-badseq-increment=10000000",
+        "--nf-desync-repeats=8", f"--nf-desync-split-seqovl-pattern={GOOGLE_TLS}", MOD("www.google.com"),
     ],
-    # what Flowseal's own YouTube rule uses in 2026: no fake ClientHello, only a fake host name sent
+    # the YouTube rule of 2026: no fake ClientHello, only a fake host name sent
     # in front of the real one (ts fooling), the host is a google.com name
     "hostfake-g": [
-        "--dpi-desync=hostfakesplit", "--dpi-desync-fooling=ts",
-        "--dpi-desync-hostfakesplit-mod=host=www.google.com",
+        "--nf-desync=hostfakesplit", "--nf-desync-fooling=ts",
+        "--nf-desync-hostfakesplit-mod=host=www.google.com",
     ],
     "max": [
-        "--dpi-desync=fake,fakedsplit", "--dpi-desync-fakedsplit-pattern=0x00",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=11", f"--dpi-desync-fake-tls={GOOGLE_TLS}",
+        "--nf-desync=fake,fakedsplit", "--nf-desync-fakedsplit-pattern=0x00",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=11", f"--nf-desync-fake-tls={GOOGLE_TLS}",
         MOD("www.google.com"),
     ],
 }
 
 
-# Proven techniques of the original 23-profile set, kept verbatim (names follow Flowseal's ALT
+# Proven techniques of the original 23-profile set, kept verbatim (names follow the original ALT
 # numbering). Their quirks are deliberate: Russian-domain ClientHellos and a STUN payload as the
 # first fake are what made them work on many providers.
 LEGACY = {
     "general": [
-        "--dpi-desync=multisplit",
-        "--dpi-desync-split-seqovl=568",
-        "--dpi-desync-split-pos=1",
-        "--dpi-desync-split-seqovl-pattern={BIN}tls_clienthello_4pda_to.bin"
+        "--nf-desync=multisplit",
+        "--nf-desync-split-seqovl=568",
+        "--nf-desync-split-pos=1",
+        "--nf-desync-split-seqovl-pattern={BIN}tls_clienthello_4pda_to.bin"
     ],
     "alt": [
-        "--dpi-desync=fake,fakedsplit",
-        "--dpi-desync-repeats=6",
-        "--dpi-desync-fooling=ts",
-        "--dpi-desync-fakedsplit-pattern=0x00",
-        "--dpi-desync-fake-tls={BIN}stun.bin",
-        "--dpi-desync-fake-tls={BIN}tls_clienthello_www_google_com.bin"
+        "--nf-desync=fake,fakedsplit",
+        "--nf-desync-repeats=6",
+        "--nf-desync-fooling=ts",
+        "--nf-desync-fakedsplit-pattern=0x00",
+        "--nf-desync-fake-tls={BIN}stun.bin",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_www_google_com.bin"
     ],
     "alt10": [
-        "--dpi-desync=fake",
-        "--dpi-desync-repeats=6",
-        "--dpi-desync-fooling=ts",
-        "--dpi-desync-fake-tls={BIN}stun.bin",
-        "--dpi-desync-fake-tls={BIN}tls_clienthello_4pda_to.bin"
+        "--nf-desync=fake",
+        "--nf-desync-repeats=6",
+        "--nf-desync-fooling=ts",
+        "--nf-desync-fake-tls={BIN}stun.bin",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_4pda_to.bin"
     ],
     "alt11": [
-        "--dpi-desync=fake,multisplit",
-        "--dpi-desync-split-seqovl=664",
-        "--dpi-desync-split-pos=1",
-        "--dpi-desync-fooling=ts",
-        "--dpi-desync-repeats=8",
-        "--dpi-desync-split-seqovl-pattern={BIN}tls_clienthello_www_sferum_ru.bin",
-        "--dpi-desync-fake-tls={BIN}stun2.bin",
-        "--dpi-desync-fake-tls={BIN}tls_clienthello_www_sferum_ru.bin"
+        "--nf-desync=fake,multisplit",
+        "--nf-desync-split-seqovl=664",
+        "--nf-desync-split-pos=1",
+        "--nf-desync-fooling=ts",
+        "--nf-desync-repeats=8",
+        "--nf-desync-split-seqovl-pattern={BIN}tls_clienthello_www_sferum_ru.bin",
+        "--nf-desync-fake-tls={BIN}stun2.bin",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_www_sferum_ru.bin"
     ],
     "alt12": [
-        "--dpi-desync=fake,multisplit",
-        "--dpi-desync-split-seqovl=664",
-        "--dpi-desync-split-pos=1",
-        "--dpi-desync-fooling=ts",
-        "--dpi-desync-repeats=8",
-        "--dpi-desync-split-seqovl-pattern={BIN}tls_clienthello_www_sferum_ru.bin",
-        "--dpi-desync-fake-tls={BIN}stun.bin",
-        "--dpi-desync-fake-tls={BIN}tls_clienthello_www_sferum_ru.bin"
+        "--nf-desync=fake,multisplit",
+        "--nf-desync-split-seqovl=664",
+        "--nf-desync-split-pos=1",
+        "--nf-desync-fooling=ts",
+        "--nf-desync-repeats=8",
+        "--nf-desync-split-seqovl-pattern={BIN}tls_clienthello_www_sferum_ru.bin",
+        "--nf-desync-fake-tls={BIN}stun.bin",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_www_sferum_ru.bin"
     ],
     "alt13": [
-        "--dpi-desync=fake,hostfakesplit",
-        "--dpi-desync-fooling=ts",
-        "--dpi-desync-hostfakesplit-mod=host=mail.ru,altorder=1",
-        "--dpi-desync-repeats=5",
-        "--dpi-desync-fake-tls={BIN}tls_clienthello_sochi_park.bin",
-        "--dpi-desync-fake-tls={BIN}stun2.bin"
+        "--nf-desync=fake,hostfakesplit",
+        "--nf-desync-fooling=ts",
+        "--nf-desync-hostfakesplit-mod=host=mail.ru,altorder=1",
+        "--nf-desync-repeats=5",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_sochi_park.bin",
+        "--nf-desync-fake-tls={BIN}stun2.bin"
     ],
     "alt2": [
-        "--dpi-desync=multisplit",
-        "--dpi-desync-split-seqovl=652",
-        "--dpi-desync-split-pos=2",
-        "--dpi-desync-split-seqovl-pattern={BIN}tls_clienthello_www_google_com.bin"
+        "--nf-desync=multisplit",
+        "--nf-desync-split-seqovl=652",
+        "--nf-desync-split-pos=2",
+        "--nf-desync-split-seqovl-pattern={BIN}tls_clienthello_www_google_com.bin"
     ],
     "alt3": [
-        "--dpi-desync=fake,hostfakesplit",
-        "--dpi-desync-fake-tls-mod=rnd,dupsid,sni=ya.ru",
-        "--dpi-desync-hostfakesplit-mod=host=ya.ru,altorder=1",
-        "--dpi-desync-fooling=ts"
+        "--nf-desync=fake,hostfakesplit",
+        "--nf-desync-fake-tls-mod=rnd,dupsid,sni=ya.ru",
+        "--nf-desync-hostfakesplit-mod=host=ya.ru,altorder=1",
+        "--nf-desync-fooling=ts"
     ],
     "alt4": [
-        "--dpi-desync=fake,multisplit",
-        "--dpi-desync-repeats=6",
-        "--dpi-desync-fooling=badseq",
-        "--dpi-desync-badseq-increment=1000",
-        "--dpi-desync-fake-tls={BIN}stun.bin",
-        "--dpi-desync-fake-tls={BIN}tls_clienthello_www_google_com.bin"
+        "--nf-desync=fake,multisplit",
+        "--nf-desync-repeats=6",
+        "--nf-desync-fooling=badseq",
+        "--nf-desync-badseq-increment=1000",
+        "--nf-desync-fake-tls={BIN}stun.bin",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_www_google_com.bin"
     ],
     "alt8": [
-        "--dpi-desync=fake",
-        "--dpi-desync-fake-tls-mod=none",
-        "--dpi-desync-repeats=6",
-        "--dpi-desync-fooling=badseq",
-        "--dpi-desync-badseq-increment=2"
+        "--nf-desync=fake",
+        "--nf-desync-fake-tls-mod=none",
+        "--nf-desync-repeats=6",
+        "--nf-desync-fooling=badseq",
+        "--nf-desync-badseq-increment=2"
     ],
     "alt9": [
-        "--dpi-desync=hostfakesplit",
-        "--dpi-desync-repeats=4",
-        "--dpi-desync-fooling=ts,md5sig",
-        "--dpi-desync-hostfakesplit-mod=host=ozon.ru"
+        "--nf-desync=hostfakesplit",
+        "--nf-desync-repeats=4",
+        "--nf-desync-fooling=ts,md5sig",
+        "--nf-desync-hostfakesplit-mod=host=ozon.ru"
     ],
     "exp": [
-        "--dpi-desync=fake,multisplit",
-        "--dpi-desync-split-seqovl=480",
-        "--dpi-desync-split-pos=1",
-        "--dpi-desync-fooling=ts",
-        "--dpi-desync-repeats=4",
-        "--dpi-desync-split-seqovl-pattern={BIN}stun2.bin",
-        "--dpi-desync-fake-tls={BIN}tls_clienthello_www_sferum_ru.bin"
+        "--nf-desync=fake,multisplit",
+        "--nf-desync-split-seqovl=480",
+        "--nf-desync-split-pos=1",
+        "--nf-desync-fooling=ts",
+        "--nf-desync-repeats=4",
+        "--nf-desync-split-seqovl-pattern={BIN}stun2.bin",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_www_sferum_ru.bin"
     ],
     "fta-alt": [
-        "--dpi-desync=fake,fakedsplit",
-        "--dpi-desync-split-pos=1",
-        "--dpi-desync-fooling=badseq",
-        "--dpi-desync-badseq-increment=2",
-        "--dpi-desync-repeats=8",
-        "--dpi-desync-fake-tls-mod=rnd,dupsid,sni=www.google.com"
+        "--nf-desync=fake,fakedsplit",
+        "--nf-desync-split-pos=1",
+        "--nf-desync-fooling=badseq",
+        "--nf-desync-badseq-increment=2",
+        "--nf-desync-repeats=8",
+        "--nf-desync-fake-tls-mod=rnd,dupsid,sni=www.google.com"
     ],
     "simple-fake-alt": [
-        "--dpi-desync=fake",
-        "--dpi-desync-repeats=6",
-        "--dpi-desync-fooling=badseq",
-        "--dpi-desync-badseq-increment=2",
-        "--dpi-desync-fake-tls={BIN}stun2.bin",
-        "--dpi-desync-fake-tls={BIN}tls_clienthello_www_google_com.bin"
+        "--nf-desync=fake",
+        "--nf-desync-repeats=6",
+        "--nf-desync-fooling=badseq",
+        "--nf-desync-badseq-increment=2",
+        "--nf-desync-fake-tls={BIN}stun2.bin",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_www_google_com.bin"
     ],
     "simple-fake-alt2": [
-        "--dpi-desync=fake",
-        "--dpi-desync-repeats=6",
-        "--dpi-desync-fooling=ts",
-        "--dpi-desync-fake-tls={BIN}stun2.bin",
-        "--dpi-desync-fake-tls={BIN}tls_clienthello_www_sferum_ru.bin"
+        "--nf-desync=fake",
+        "--nf-desync-repeats=6",
+        "--nf-desync-fooling=ts",
+        "--nf-desync-fake-tls={BIN}stun2.bin",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_www_sferum_ru.bin"
     ],
     "simple-fake": [
-        "--dpi-desync=fake",
-        "--dpi-desync-repeats=6",
-        "--dpi-desync-fooling=ts",
-        "--dpi-desync-fake-tls={BIN}tls_clienthello_www_google_com.bin"
+        "--nf-desync=fake",
+        "--nf-desync-repeats=6",
+        "--nf-desync-fooling=ts",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_www_google_com.bin"
     ]
 }
 TECH.update(LEGACY)
@@ -261,34 +261,34 @@ TECH.update({
     # its fakes on the uplink, and a page opens dozens of them; if this one works on a provider it
     # is the one that opens pages quicker.
     "fakesplit-lite": [
-        "--dpi-desync=fake,multisplit", "--dpi-desync-split-seqovl=681", "--dpi-desync-split-pos=1",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=3",
-        f"--dpi-desync-split-seqovl-pattern={GOOGLE_TLS}", MOD("www.google.com"),
+        "--nf-desync=fake,multisplit", "--nf-desync-split-seqovl=681", "--nf-desync-split-pos=1",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=3",
+        f"--nf-desync-split-seqovl-pattern={GOOGLE_TLS}", MOD("www.google.com"),
     ],
     # 16 KB freeze on Cloudflare/Hetzner/OVH/...: TSPU lets a connection through only if it reads a
-    # whitelisted host name in it (ntc.party, 2026). A fake host name from the domestic whitelist is
+    # whitelisted host name in it (2026). A fake host name from the domestic whitelist is
     # put in front of the real one; `ts,md5sig` make the server ignore it. Different names, because
     # which ones a given operator's whitelist accepts differs.
     "hostfake-vk": [
-        "--dpi-desync=hostfakesplit", "--dpi-desync-fooling=ts,md5sig",
-        "--dpi-desync-hostfakesplit-mod=host=vk.com", "--dpi-desync-repeats=4",
+        "--nf-desync=hostfakesplit", "--nf-desync-fooling=ts,md5sig",
+        "--nf-desync-hostfakesplit-mod=host=vk.com", "--nf-desync-repeats=4",
     ],
     "hostfake-gu": [
-        "--dpi-desync=hostfakesplit", "--dpi-desync-fooling=ts,md5sig",
-        "--dpi-desync-hostfakesplit-mod=host=gosuslugi.ru", "--dpi-desync-repeats=4",
+        "--nf-desync=hostfakesplit", "--nf-desync-fooling=ts,md5sig",
+        "--nf-desync-hostfakesplit-mod=host=gosuslugi.ru", "--nf-desync-repeats=4",
     ],
     # variations around the family that worked in a real tune report (fake + disorder/dsplit + ts)
     "disorder-sni": [
-        "--dpi-desync=fake,multidisorder", "--dpi-desync-split-pos=1,sniext+1",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=6", MOD("www.google.com"),
+        "--nf-desync=fake,multidisorder", "--nf-desync-split-pos=1,sniext+1",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=6", MOD("www.google.com"),
     ],
     "disorder-ya": [
-        "--dpi-desync=fake,multidisorder", "--dpi-desync-split-pos=1,midsld",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=6", MOD("ya.ru"),
+        "--nf-desync=fake,multidisorder", "--nf-desync-split-pos=1,midsld",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=6", MOD("ya.ru"),
     ],
     "fdisorder": [
-        "--dpi-desync=fake,fakeddisorder", "--dpi-desync-split-pos=1,midsld",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=6", MOD("www.google.com"),
+        "--nf-desync=fake,fakeddisorder", "--nf-desync-split-pos=1,midsld",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=6", MOD("www.google.com"),
     ],
 })
 
@@ -312,28 +312,28 @@ TECH.update({
     # the geometry of `fakesplit` (the one that works on most providers), but nothing is a constant:
     # fake hello, overlap and QUIC fakes are different for every connection
     "mask": [
-        "--dpi-desync=fake,multisplit", "--dpi-desync-split-seqovl=681", "--dpi-desync-split-pos=1",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=4",
-        f"--dpi-desync-split-seqovl-pattern={GOOGLE_TLS}", MOD("www.google.com"), MASK(MASK_MIX),
+        "--nf-desync=fake,multisplit", "--nf-desync-split-seqovl=681", "--nf-desync-split-pos=1",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=4",
+        f"--nf-desync-split-seqovl-pattern={GOOGLE_TLS}", MOD("www.google.com"), MASK(MASK_MIX),
     ],
     "mask-lite": [
-        "--dpi-desync=fake,multisplit", "--dpi-desync-split-seqovl=681", "--dpi-desync-split-pos=1",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=2",
-        f"--dpi-desync-split-seqovl-pattern={GOOGLE_TLS}", MOD("www.google.com"), MASK(MASK_MIX),
+        "--nf-desync=fake,multisplit", "--nf-desync-split-seqovl=681", "--nf-desync-split-pos=1",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=2",
+        f"--nf-desync-split-seqovl-pattern={GOOGLE_TLS}", MOD("www.google.com"), MASK(MASK_MIX),
     ],
     "mask-disorder": [
-        "--dpi-desync=fake,multidisorder", "--dpi-desync-split-pos=1,midsld",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=4", MOD("www.google.com"), MASK(MASK_MIX),
+        "--nf-desync=fake,multidisorder", "--nf-desync-split-pos=1,midsld",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=4", MOD("www.google.com"), MASK(MASK_MIX),
     ],
     # no fake packets, only the overlap in front of the split differs every time
     "mask-split": [
-        "--dpi-desync=multisplit", "--dpi-desync-split-seqovl=681", "--dpi-desync-split-pos=1",
-        f"--dpi-desync-split-seqovl-pattern={GOOGLE_TLS}", MASK(MASK_MIX),
+        "--nf-desync=multisplit", "--nf-desync-split-seqovl=681", "--nf-desync-split-pos=1",
+        f"--nf-desync-split-seqovl-pattern={GOOGLE_TLS}", MASK(MASK_MIX),
     ],
     # a different domestic name in front of the real one for every connection (16 KB freeze)
     "mask-hostfake": [
-        "--dpi-desync=hostfakesplit", "--dpi-desync-fooling=ts,md5sig",
-        "--dpi-desync-hostfakesplit-mod=host=ya.ru", "--dpi-desync-repeats=4", MASK(MASK_RU),
+        "--nf-desync=hostfakesplit", "--nf-desync-fooling=ts,md5sig",
+        "--nf-desync-hostfakesplit-mod=host=ya.ru", "--nf-desync-repeats=4", MASK(MASK_RU),
     ],
 })
 
@@ -349,19 +349,19 @@ TECH.update({
 #     so each strategy below changes ONE thing against the winner `hostfake`, and `tune` can
 #     separate the factors on the user's own provider.
 HF = lambda host, repeats=5, order="altorder=1", extra=(): [
-    "--dpi-desync=fake,hostfakesplit", f"--dpi-desync-hostfakesplit-mod=host={host}" + (f",{order}" if order else ""),
-    "--dpi-desync-fooling=ts", f"--dpi-desync-repeats={repeats}", MOD(host), *extra,
+    "--nf-desync=fake,hostfakesplit", f"--nf-desync-hostfakesplit-mod=host={host}" + (f",{order}" if order else ""),
+    "--nf-desync-fooling=ts", f"--nf-desync-repeats={repeats}", MOD(host), *extra,
 ]
 DIS = lambda sni, repeats=6: [
-    "--dpi-desync=fake,multidisorder", "--dpi-desync-split-pos=1,midsld",
-    "--dpi-desync-fooling=ts", f"--dpi-desync-repeats={repeats}", MOD(sni),
+    "--nf-desync=fake,multidisorder", "--nf-desync-split-pos=1,midsld",
+    "--nf-desync-fooling=ts", f"--nf-desync-repeats={repeats}", MOD(sni),
 ]
 TECH.update({
     "hf-mail": HF("mail.ru"),                   # other domestic name (alt13 uses a fake file instead)
     "hf-vk": HF("vk.com"),                      # hostfake-vk WITHOUT md5sig: tests the md5sig factor
     "hf-gosuslugi": HF("gosuslugi.ru"),         # hostfake-gu WITHOUT md5sig
     "hf-ozon": HF("ozon.ru"),                   # alt9 WITHOUT md5sig
-    "hf-rzd": HF("rzd.ru"),                     # name used for Discord in zapret2 field reports
+    "hf-rzd": HF("rzd.ru"),                     # name used for Discord in field reports
     "hf-dzen": HF("dzen.ru"),
     "hf-r3": HF("ya.ru", repeats=3),            # same as hostfake, a smaller burst
     "hf-r8": HF("ya.ru", repeats=8),            # same as hostfake, a bigger one
@@ -372,13 +372,13 @@ TECH.update({
     # nfqws on Linux ignores --nf-mask and sends the static hostfake)
     "mask-hf": [*HF("ya.ru", repeats=4), MASK(MASK_RU)],
     # mask-hostfake without md5sig
-    "mask-hostfake-ts": ["--dpi-desync=hostfakesplit", "--dpi-desync-fooling=ts",
-                         "--dpi-desync-hostfakesplit-mod=host=ya.ru", "--dpi-desync-repeats=4", MASK(MASK_RU)],
+    "mask-hostfake-ts": ["--nf-desync=hostfakesplit", "--nf-desync-fooling=ts",
+                         "--nf-desync-hostfakesplit-mod=host=ya.ru", "--nf-desync-repeats=4", MASK(MASK_RU)],
 })
 MASKED.update({"mask-hf": MASK_RU, "mask-hostfake-ts": MASK_RU})
 
 # ------------------------------------------------------------------ the December 2026 wave (4.9)
-# What operators changed in autumn 2026 (Habr 1114822 and 1008164, ntc.party, Forbes on the 2.27 bn
+# What operators changed in autumn 2026 (admin chronicles, Forbes on the 2.27 bn
 # RUB machine-learning filter), and what each new strategy answers:
 #   * names that pass the white list include ok.ru (measured: the same IP, SNI ok.ru, passes at
 #     once while another name stops after 16 KB), sberbank.ru and wildberries.ru are on every
@@ -393,18 +393,20 @@ MASKED.update({"mask-hf": MASK_RU, "mask-hostfake-ts": MASK_RU})
 #   * a machine-learning filter learns constant patterns: the masked strategies already make every
 #     fake different, and the cut positions of `hello-cut-b` are different from the usual `1,midsld`.
 TECH.update({
+    "yt-disorder": TECH["hostfake"],
+    "yt-disorder2": TECH["hostfake"],
     "hf-ok": HF("ok.ru"),
     "hf-sber": HF("sberbank.ru"),
     "hf-wb": HF("wildberries.ru"),
     # the hello in five pieces and no fake packet at all: nothing for a fake ban to react to
     "hello-cut-a": [
-        "--dpi-desync=multisplit", "--dpi-desync-split-pos=1,3,sniext+1,midsld",
-        "--dpi-desync-split-seqovl=2", f"--dpi-desync-split-seqovl-pattern={GOOGLE_TLS}",
+        "--nf-desync=multisplit", "--nf-desync-split-pos=1,3,sniext+1,midsld",
+        "--nf-desync-split-seqovl=2", f"--nf-desync-split-seqovl-pattern={GOOGLE_TLS}",
     ],
     # the same cuts, but out of order and with a domestic fake in front (the family that won in tune)
     "hello-cut-b": [
-        "--dpi-desync=fake,multidisorder", "--dpi-desync-split-pos=1,3,sniext+1,midsld",
-        "--dpi-desync-fooling=ts", "--dpi-desync-repeats=4", MOD("ya.ru"),
+        "--nf-desync=fake,multidisorder", "--nf-desync-split-pos=1,3,sniext+1,midsld",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=4", MOD("ya.ru"),
     ],
 })
 # strategies that do not forward QUIC to listed hosts (technique -> same name without the suffix)
@@ -412,11 +414,11 @@ QUIC_OFF = {"hostfake-tcp", "mask-tcp", "hello-cut-tcp"}
 
 
 def quic(repeats, mask=None):
-    return ["--dpi-desync=fake", f"--dpi-desync-repeats={repeats}", f"--dpi-desync-fake-quic={GOOGLE_QUIC}",
+    return ["--nf-desync=fake", f"--nf-desync-repeats={repeats}", f"--nf-desync-fake-quic={GOOGLE_QUIC}",
             *([MASK(mask)] if mask else [])]
 
 
-HTTP_RULE = ["--dpi-desync=fake,multisplit", "--dpi-desync-split-pos=method+2", "--dpi-desync-fooling=ts", "--dpi-desync-repeats=4"]
+HTTP_RULE = ["--nf-desync=fake,multisplit", "--nf-desync-split-pos=method+2", "--nf-desync-fooling=ts", "--nf-desync-repeats=4"]
 
 
 # Our own techniques that send fake packets. Only these get the extra googlevideo rule below: the
@@ -426,13 +428,30 @@ GV_TECHS = {"fakesplit", "fakesplit-lite", "disorder", "max", "disorder-sni", "d
 
 # YouTube video comes from googlevideo.com. On some providers (MGTS, Rostelecom in autumn 2026) the
 # page opens while TLS to googlevideo.com never completes with ANY of the general techniques; a
-# separate rule with hostfakesplit (a google.com host in front of the real one) fixes exactly that
-# (Flowseal/zapret-discord-youtube#17781).
+# separate rule with hostfakesplit (a google.com host in front of the real one) fixes exactly that.
 GOOGLEVIDEO_RULE = [
-    "--filter-tcp=443", "--hostlist-domains=googlevideo.com", "--ip-id=zero",
-    "--dpi-desync=hostfakesplit", "--dpi-desync-fooling=ts",
-    "--dpi-desync-hostfakesplit-mod=host=www.google.com",
+    "--nf-filter-tcp=443", "--nf-hostlist-domains=googlevideo.com", "--nf-ip-id=zero",
+    "--nf-desync=hostfakesplit", "--nf-desync-fooling=ts",
+    "--nf-desync-hostfakesplit-mod=host=www.google.com",
 ]
+
+# December 2026: other bypass tools added a separate googlevideo profile (a small TCP window plus a
+# cut of the hello, in three variants). Field reports: no single variant works everywhere - for some
+# people only one of them plays video, for others the default breaks YouTube and switching it off works.
+# So we offer the googlevideo rule as a choice the tuner can measure. These two are OUR equivalents
+# of the cut (the built-in engine has no wssize yet): out-of-order pieces without any fake packet.
+GOOGLEVIDEO_VARIANTS = {
+    # cut after the first byte and one byte before the middle of the second-level domain
+    "yt-disorder": [
+        "--nf-filter-tcp=443", "--nf-hostlist-domains=googlevideo.com", "--nf-ip-id=zero",
+        "--nf-desync=multidisorder", "--nf-desync-split-pos=1,midsld-1",
+    ],
+    # another set of cuts: the hello in four pieces, one of them at the end of the SNI extension
+    "yt-disorder2": [
+        "--nf-filter-tcp=443", "--nf-hostlist-domains=googlevideo.com", "--nf-ip-id=zero",
+        "--nf-desync=multidisorder", "--nf-desync-split-pos=2,sniext+1,midsld",
+    ],
+}
 
 
 def classic(tech, r_quic, quic_drop=False):
@@ -443,60 +462,60 @@ def classic(tech, r_quic, quic_drop=False):
     quic_ = lambda r: quic(r, m) + (["--nf-quic=drop"] if quic_drop else [])
     segs = [
         # QUIC (HTTP/3) to listed hosts
-        ["--filter-udp=443", *HOSTS_GENERAL, *EXCLUDES, *quic_(r_quic)],
+        ["--nf-filter-udp=443", *HOSTS_GENERAL, *EXCLUDES, *quic_(r_quic)],
         # QUIC to YouTube: Chrome prefers it, and it was in no rule (list-google.txt is TCP only)
-        ["--filter-udp=443", "--hostlist={LISTS}list-google.txt", *quic_(r_quic)],
+        ["--nf-filter-udp=443", "--nf-hostlist={LISTS}list-google.txt", *quic_(r_quic)],
         # Discord voice + STUN
-        ["--filter-udp=19294-19344,50000-50100", "--filter-l7=discord,stun", "--dpi-desync=fake",
-         "--dpi-desync-repeats=6", f"--dpi-desync-fake-discord={ACTIVE_DISCORD}",
-         f"--dpi-desync-fake-stun={ACTIVE_DISCORD}"],
+        ["--nf-filter-udp=19294-19344,50000-50100", "--nf-filter-l7=discord,stun", "--nf-desync=fake",
+         "--nf-desync-repeats=6", f"--nf-desync-fake-discord={ACTIVE_DISCORD}",
+         f"--nf-desync-fake-stun={ACTIVE_DISCORD}"],
         # Discord media over TCP
-        ["--filter-tcp=2053,2083,2087,2096,8443", "--hostlist-domains=discord.media", *t],
+        ["--nf-filter-tcp=2053,2083,2087,2096,8443", "--nf-hostlist-domains=discord.media", *t],
         # YouTube video (googlevideo.com), see GOOGLEVIDEO_RULE
-        *([GOOGLEVIDEO_RULE] if tech in GV_TECHS else []),
+        *([GOOGLEVIDEO_VARIANTS.get(tech, GOOGLEVIDEO_RULE)] if tech in GV_TECHS or tech in GOOGLEVIDEO_VARIANTS else []),
         # YouTube / Google
-        ["--filter-tcp=443", "--hostlist={LISTS}list-google.txt", "--ip-id=zero", *t],
+        ["--nf-filter-tcp=443", "--nf-hostlist={LISTS}list-google.txt", "--nf-ip-id=zero", *t],
         # everything else on the lists (sites, Instagram, X, ...)
-        ["--filter-tcp=443", *HOSTS_GENERAL, *EXCLUDES, *t],
+        ["--nf-filter-tcp=443", *HOSTS_GENERAL, *EXCLUDES, *t],
         # plain HTTP: listed hosts only, with an HTTP-shaped rule (rule 4)
-        ["--filter-tcp=80", "--filter-l7=http", *HOSTS_GENERAL, *EXCLUDES, *http],
+        ["--nf-filter-tcp=80", "--nf-filter-l7=http", *HOSTS_GENERAL, *EXCLUDES, *http],
         # QUIC to blocked ranges
-        ["--filter-udp=443", *IPSET_ALL, *EXCLUDES, *quic_(r_quic)],
+        ["--nf-filter-udp=443", *IPSET_ALL, *EXCLUDES, *quic_(r_quic)],
         # TLS to blocked ranges (Cloudflare, Hetzner, OVH, ... the 16 KB cut-off targets)
-        ["--filter-tcp=443,8443", *IPSET_ALL, *EXCLUDES, *t],
+        ["--nf-filter-tcp=443,8443", *IPSET_ALL, *EXCLUDES, *t],
         # Telegram clients: by address, TLS port only (rule 4)
-        ["--filter-tcp=443", *IPSET_SOCIAL, *t],
+        ["--nf-filter-tcp=443", *IPSET_SOCIAL, *t],
         # game TCP: fakes only, first packets only, real data untouched (rule 2)
-        ["--filter-tcp={GF_TCP}", *IPSET_ALL, "--dpi-desync=fake", "--dpi-desync-fooling=ts",
-         "--dpi-desync-repeats={GAME_TCP_REPEATS}", "--dpi-desync-any-protocol=1", "--dpi-desync-cutoff=n2",
-         "--dpi-desync-fake-unknown=" + "{BIN}stun.bin"],
+        ["--nf-filter-tcp={GF_TCP}", *IPSET_ALL, "--nf-desync=fake", "--nf-desync-fooling=ts",
+         "--nf-desync-repeats={GAME_TCP_REPEATS}", "--nf-desync-any-protocol=1", "--nf-desync-cutoff=n2",
+         "--nf-desync-fake-unknown=" + "{BIN}stun.bin"],
         # game UDP: a few fakes in front of the first packet of a flow (cutoff=n2), nothing more.
         # Lean by default: 2 x 100 bytes (0.2 KB per flow) instead of 6 x 1250 bytes (7.5 KB);
         # `burst=full` in the settings brings the old payload back (see capture::set_full_fakes)
-        ["--filter-udp={GF_UDP}", *IPSET_ALL, "--dpi-desync=fake", "--dpi-desync-repeats={GAME_REPEATS}",
-         "--dpi-desync-any-protocol=1", "--dpi-desync-cutoff=n2",
-         "--dpi-desync-fake-unknown-udp={GAME_FAKE}"],
+        ["--nf-filter-udp={GF_UDP}", *IPSET_ALL, "--nf-desync=fake", "--nf-desync-repeats={GAME_REPEATS}",
+         "--nf-desync-any-protocol=1", "--nf-desync-cutoff=n2",
+         "--nf-desync-fake-unknown-udp={GAME_FAKE}"],
     ]
-    head = ["--wf-tcp=80,443,2053,2083,2087,2096,8443,{GF_TCP}", "--wf-udp=443,19294-19344,50000-50100,{GF_UDP}"]
+    head = ["--nf-capture-tcp=80,443,2053,2083,2087,2096,8443,{GF_TCP}", "--nf-capture-udp=443,19294-19344,50000-50100,{GF_UDP}"]
     return flatten(segs, head)
 
 
 def lean(quic_args, port_repeats, port_cutoff, extra=(), port_fake=ACTIVE_UDP):
     """WARP handshake only: IP-range raw filter, no list files, nothing else is touched."""
     segs = [
-        ["--filter-udp=443", *quic_args, *extra],
-        ["--filter-udp=500,1701,4443,4500,8095,8443", "--dpi-desync=fake", f"--dpi-desync-repeats={port_repeats}",
-         "--dpi-desync-any-protocol=1", f"--dpi-desync-cutoff=n{port_cutoff}",
-         f"--dpi-desync-fake-unknown-udp={port_fake}", *extra],
+        ["--nf-filter-udp=443", *quic_args, *extra],
+        ["--nf-filter-udp=500,1701,4443,4500,8095,8443", "--nf-desync=fake", f"--nf-desync-repeats={port_repeats}",
+         "--nf-desync-any-protocol=1", f"--nf-desync-cutoff=n{port_cutoff}",
+         f"--nf-desync-fake-unknown-udp={port_fake}", *extra],
     ]
-    return flatten(segs, ["--wf-raw={WFRAW}"])
+    return flatten(segs, ["--nf-capture-raw={WFRAW}"])
 
 
 def flatten(segs, head):
     out = list(head)
     for i, s in enumerate(segs):
         if i:
-            out.append("--new")
+            out.append("--nf-new")
         out.extend(s)
     return out
 
@@ -516,10 +535,10 @@ STRATEGIES = [
     ("warp-heavy", "WARP handshake only, 11 fake Initials and 1250-byte port fakes: for providers that need more noise",
      None, lean(quic(11), 10, 4)),
     ("warp-ttl", "WARP handshake only, fakes expire before Cloudflare (TTL 6)",
-     None, lean(quic(6), 4, 2, extra=["--dpi-desync-ttl=6"], port_fake=STUN)),
+     None, lean(quic(6), 4, 2, extra=["--nf-desync-ttl=6"], port_fake=STUN)),
     ("warp-mix", "WARP handshake only, two different fake Initials, 3 copies of each",
-     None, lean(["--dpi-desync=fake", "--dpi-desync-repeats=3", f"--dpi-desync-fake-quic={GOOGLE_QUIC}",
-                 "--dpi-desync-fake-quic={BIN}quic_initial_rutube_ru.bin"], 6, 2, port_fake=STUN)),
+     None, lean(["--nf-desync=fake", "--nf-desync-repeats=3", f"--nf-desync-fake-quic={GOOGLE_QUIC}",
+                 "--nf-desync-fake-quic={BIN}quic_initial_rutube_ru.bin"], 6, 2, port_fake=STUN)),
     # Competitive games. The strategy only runs while a connection is being set up (and when WARP
     # re-handshakes), never on game packets, so what it can change is the size of the burst that
     # leaves your uplink at that moment: a burst of N x 1.2 KB fakes occupies a slow uplink for
@@ -527,7 +546,7 @@ STRATEGIES = [
     ("warp-esports", "WARP handshake only, 3 fake Initials: half the burst of the default",
      None, lean(quic(3), 4, 2, port_fake=STUN)),
     ("warp-esports-ttl", "WARP handshake only, 3 fakes that expire after 5 hops (TTL 5)",
-     None, lean(quic(3), 4, 2, extra=["--dpi-desync-ttl=5"], port_fake=STUN)),
+     None, lean(quic(3), 4, 2, extra=["--nf-desync-ttl=5"], port_fake=STUN)),
     ("warp-min", "WARP handshake only, 2 fake Initials and 100-byte port fakes: the smallest burst",
      None, lean(quic(2), 3, 2, port_fake=STUN)),
     ("warp-lowburst", "WARP handshake only, 4 fake Initials; port rules use a 100-byte fake",
@@ -545,7 +564,7 @@ BYPASS = [
     ("hf-ozon", "like hostfake with the name ozon.ru (ts only, no md5sig)", "hf-ozon", 6),
     ("hf-rzd", "like hostfake with the name rzd.ru", "hf-rzd", 6),
     ("hf-dzen", "like hostfake with the name dzen.ru", "hf-dzen", 6),
-    ("hf-ok", "like hostfake with the name ok.ru (a name the white list lets through, Habr 2026)", "hf-ok", 6),
+    ("hf-ok", "like hostfake with the name ok.ru (a name the white list lets through, 2026)", "hf-ok", 6),
     ("hf-sber", "like hostfake with the name sberbank.ru", "hf-sber", 6),
     ("hf-wb", "like hostfake with the name wildberries.ru", "hf-wb", 6),
     ("hf-r3", "like hostfake with 3 repeats: a smaller burst per connection", "hf-r3", 3),
@@ -570,7 +589,7 @@ BYPASS = [
     ("fdisorder", "fake + fake-disorder split (ts)", "fdisorder", 6),
     ("split", "overlapping split only, no fake packets (light, immune to fake bans)", "split", 6),
     ("sni-split", "split at the SNI extension", "sni-split", 6),
-    ("hostfake-g", "hostfakesplit with a google.com host, ts (what Flowseal uses for YouTube in 2026)", "hostfake-g", 6),
+    ("hostfake-g", "hostfakesplit with a google.com host, ts (aimed at YouTube video, 2026)", "hostfake-g", 6),
     ("syndata", "payload inside SYN + out-of-order segments (IPv4)", "syndata", 6),
     ("ttl", "fakes that expire before the server (auto TTL)", "ttl", 6),
     ("seqfake", "fake with a future sequence number", "seqfake", 11),
@@ -578,9 +597,12 @@ BYPASS = [
     ("hello-cut-a", "ClientHello cut into five pieces, no fake packets (answer to the ClientHello cut on 443)", "hello-cut-a", 6),
     ("hello-cut-b", "five out-of-order pieces + a domestic fake (ya.ru), ts", "hello-cut-b", 6),
     ("hostfake-tcp", "hostfake, and QUIC to listed hosts is not forwarded: the browser uses TCP at once (UDP is cut)", "hostfake", 6),
+    # YouTube video that does not play although the page opens (December 2026 field reports)
+    ("yt-disorder", "hostfake for sites; YouTube video (googlevideo.com) in out-of-order pieces, no fakes", "yt-disorder", 6),
+    ("yt-disorder2", "like yt-disorder with another set of cuts (SNI extension end): the one that helped in field reports", "yt-disorder2", 6),
     ("mask-tcp", "mask, and QUIC to listed hosts is not forwarded (built-in engine drops it, nfqws fakes it)", "mask", 4),
     ("hello-cut-tcp", "hello-cut-a, and QUIC to listed hosts is not forwarded", "hello-cut-a", 6),
-    # the proven strategies of the original set, kept verbatim (Flowseal's ALT numbering)
+    # the proven strategies of the original set, kept verbatim (the ALT numbering)
     ("general", "original: overlapping split, 4pda pattern", "general", 6),
     ("alt", "original ALT: fake + fakedsplit, STUN + Google fakes", "alt", 6),
     ("alt2", "original ALT2: overlapping split at position 2", "alt2", 6),

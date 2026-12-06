@@ -17,16 +17,16 @@
 
 //! nftables rules that feed nfqws (Linux). Pure string logic, tested on every OS.
 //!
-//! The Windows profiles describe capture with winws-only options (`--wf-tcp`, `--wf-udp`,
-//! `--wf-raw`). On Linux these are translated into an equivalent nft ruleset, and removed from the
+//! The Windows profiles describe capture with Windows-only options (`--nf-capture-tcp`, `--nf-capture-udp`,
+//! `--nf-capture-raw`). On Linux these are translated into an equivalent nft ruleset, and removed from the
 //! nfqws command line (nfqws would reject them).
 
 pub const TABLE: &str = "netfreedom";
-/// nfqws marks its own raw packets with this fwmark (`--dpi-desync-fwmark`); the rules skip them.
+/// nfqws marks its own raw packets with this fwmark (`--nf-desync-fwmark`); the rules skip them.
 pub const FWMARK: &str = "0x40000000";
 pub const QNUM: u16 = 200;
 
-/// Capture described by a LEAN `--wf-raw` filter: Cloudflare ranges, UDP ports, payload byte test.
+/// Capture described by a LEAN `--nf-capture-raw` filter: Cloudflare ranges, UDP ports, payload byte test.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Raw {
     pub v4: Vec<(String, String)>,
@@ -47,7 +47,7 @@ pub struct Capture {
 /// Parses the subset of the WinDivert filter language used by the LEAN profiles.
 pub fn parse_wfraw(s: &str) -> Result<Raw, String> {
     if s.contains("tcp.") || s.contains("ip.SrcAddr") || s.contains("inbound") {
-        return Err("unsupported --wf-raw expression (only outbound UDP destination filters are translated)".into());
+        return Err("unsupported --nf-capture-raw expression (only outbound UDP destination filters are translated)".into());
     }
     let cleaned = s.replace(['(', ')'], " ");
     let toks: Vec<&str> = cleaned.split_whitespace().collect();
@@ -74,24 +74,26 @@ pub fn parse_wfraw(s: &str) -> Result<Raw, String> {
         i += 1;
     }
     if raw.ports.is_empty() {
-        return Err("the --wf-raw filter has no udp.DstPort conditions".into());
+        return Err("the --nf-capture-raw filter has no udp.DstPort conditions".into());
     }
     Ok(raw)
 }
 
-/// Splits an expanded winws command line into the capture request and the pure nfqws arguments.
+/// Splits an expanded command line into the capture request and the pure nfqws arguments.
 pub fn split_args(args: &[String]) -> Result<(Capture, Vec<String>), String> {
     let mut cap = Capture::default();
     let mut rest = Vec::with_capacity(args.len());
     for a in args {
-        if let Some(v) = a.strip_prefix("--wf-tcp=") {
+        if let Some(v) = a.strip_prefix("--nf-capture-tcp=") {
             cap.tcp = Some(check_ports(v)?);
-        } else if let Some(v) = a.strip_prefix("--wf-udp=") {
+        } else if let Some(v) = a.strip_prefix("--nf-capture-udp=") {
             cap.udp = Some(check_ports(v)?);
-        } else if let Some(v) = a.strip_prefix("--wf-raw=") {
+        } else if let Some(v) = a.strip_prefix("--nf-capture-raw=") {
             cap.raw = Some(parse_wfraw(v)?);
-        } else if a.starts_with("--wf-") {
+        } else if a.starts_with("--nf-capture-") {
             return Err(format!("unsupported capture option {a}"));
+        } else if let Some(theirs) = crate::optnames::to_nfqws(a) {
+            rest.push(theirs);
         } else if a.starts_with("--nf-") {
             // NetFreedom's own options (masked fakes) belong to the built-in engine; nfqws would
             // refuse them and sends the strategy's static fakes instead
@@ -100,7 +102,7 @@ pub fn split_args(args: &[String]) -> Result<(Capture, Vec<String>), String> {
         }
     }
     if cap.tcp.is_none() && cap.udp.is_none() && cap.raw.is_none() {
-        return Err("the profile defines no capture (--wf-tcp / --wf-udp / --wf-raw)".into());
+        return Err("the profile defines no capture (--nf-capture-tcp / --nf-capture-udp / --nf-capture-raw)".into());
     }
     Ok((cap, rest))
 }
@@ -180,13 +182,13 @@ mod tests {
     }
 
     #[test]
-    fn split_removes_every_winws_only_option() {
+    fn split_removes_every_windows_only_option() {
         for p in PROFILES {
             for lean in [true, false] {
                 let Some(tpl) = (if lean { p.lean } else { p.classic }) else { continue };
                 let v = Vars { bin: "/b/", lists: "/l/", wfraw: WFRAW, gf_tcp: "12", gf_udp: "500" };
                 let (cap, rest) = split_args(&expand(tpl, &v)).unwrap_or_else(|e| panic!("{} lean={lean}: {e}", p.name));
-                assert!(rest.iter().all(|a| !a.starts_with("--wf-")), "{}", p.name);
+                assert!(rest.iter().all(|a| !a.starts_with("--nf-capture-")), "{}", p.name);
                 assert_eq!(cap.raw.is_some(), lean, "{}", p.name);
             }
         }
@@ -200,7 +202,7 @@ mod tests {
         assert!(r.contains("meta mark & 0x40000000 != 0 return"));
         assert!(r.contains("tcp dport { 80, 443, 2053, 2083, 2087, 2096, 8443, 12 } ct original packets 1-12 queue flags bypass to 200"), "{r}");
         assert!(r.contains("udp dport { 443, 19294-19344, 50000-50100, 500, 1701 } ct original packets 1-12 queue flags bypass to 200"), "{r}");
-        assert!(rest.iter().any(|a| a.starts_with("--filter-tcp=")));
+        assert!(rest.iter().any(|a| a.starts_with("--filter-tcp=")), "nfqws gets its own spelling");
     }
 
     #[test]
@@ -215,17 +217,17 @@ mod tests {
 
     #[test]
     fn netfreedoms_own_options_never_reach_nfqws() {
-        let args: Vec<String> = ["--wf-tcp=443", "--filter-tcp=443", "--dpi-desync=fake", "--nf-mask=chrome,ya.ru,vk.com", "--dpi-desync-repeats=3"].iter().map(|x| x.to_string()).collect();
+        let args: Vec<String> = ["--nf-capture-tcp=443", "--nf-filter-tcp=443", "--nf-desync=fake", "--nf-mask=chrome,ya.ru,vk.com", "--nf-desync-repeats=3"].iter().map(|x| x.to_string()).collect();
         let (cap, rest) = split_args(&args).unwrap();
         assert_eq!(cap.tcp.as_deref(), Some("443"));
-        assert_eq!(rest, ["--filter-tcp=443", "--dpi-desync=fake", "--dpi-desync-repeats=3"], "nfqws would refuse --nf-mask and exit");
+        assert_eq!(rest, ["--filter-tcp=443", "--dpi-desync=fake", "--dpi-desync-repeats=3"], "nfqws would refuse --nf-mask and exit, and speaks its own names");
     }
 
     #[test]
     fn rejects_what_it_cannot_translate() {
         assert!(parse_wfraw("tcp and tcp.DstPort==80").is_err());
         assert!(parse_wfraw("udp and udp.PayloadLength>=1").is_err());
-        assert!(split_args(&["--dpi-desync=fake".to_string()]).is_err());
-        assert!(split_args(&["--wf-tcp=80;rm".to_string()]).is_err());
+        assert!(split_args(&["--nf-desync=fake".to_string()]).is_err());
+        assert!(split_args(&["--nf-capture-tcp=80;rm".to_string()]).is_err());
     }
 }

@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! Capture settings (which ports WinDivert hands to winws) and argument templating.
+//! Capture settings (which ports WinDivert hands to the engine) and argument templating.
 
 /// Cloudflare WARP (MASQUE) fallback UDP ports. UDP 443 is always captured by every profile.
 pub const WARP_UDP_PORTS: &str = "500,1701,4443,4500,8095,8443";
@@ -261,9 +261,9 @@ mod tests {
         let (t, u) = gf.effective();
         let v = Vars { bin: "B\\", lists: "L\\", wfraw: "RAW", gf_tcp: t, gf_udp: u };
         let a = expand(p.lean.unwrap(), &v);
-        assert_eq!(a[0], "--wf-raw=RAW");
-        assert!(a.contains(&"--dpi-desync-fake-quic=B\\quic_initial_www_google_com.bin".to_string()));
-        assert!(a.contains(&"--filter-udp=500,1701,4443,4500,8095,8443".to_string()));
+        assert_eq!(a[0], "--nf-capture-raw=RAW");
+        assert!(a.contains(&"--nf-desync-fake-quic=B\\quic_initial_www_google_com.bin".to_string()));
+        assert!(a.contains(&"--nf-filter-udp=500,1701,4443,4500,8095,8443".to_string()));
     }
 
     #[test]
@@ -277,6 +277,6 @@ mod tests {
             }
         }
         let a = expand(crate::profiles::find("max").unwrap().classic.unwrap(), &v);
-        assert!(a.contains(&"--dpi-desync-fake-tls=B/tls_clienthello_www_google_com.bin".to_string()));
+        assert!(a.contains(&"--nf-desync-fake-tls=B/tls_clienthello_www_google_com.bin".to_string()));
     }
 }

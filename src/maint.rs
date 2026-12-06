@@ -709,13 +709,19 @@ pub fn autostart(args: &[String]) -> Result<(), String> {
 
 /// Software known to interfere with packet interception.
 #[cfg(windows)]
-const CONFLICTS: [(&str, &str); 6] = [
+const CONFLICTS: [(&str, &str); 10] = [
     ("AdguardSvc.exe", "AdGuard: disable its filtering or exclude the bin folder"),
     ("Killer Network Service.exe", "Killer Network Service: known to break WinDivert, disable it"),
     ("SmartByte.exe", "SmartByte: network throttling that conflicts with the engine"),
     ("CheckPointService.exe", "Check Point VPN: conflicts with WinDivert"),
     ("Intel.Connectivity.Network.Service.exe", "Intel Connectivity Network Service: disable it"),
     ("OpenVPNServiceInteractive.exe", "OpenVPN is running: another tunnel competes with WARP"),
+    // Field reports, December 2026: an anti-cheat stays loaded after the
+    // game is closed and can fight the WinDivert driver; the engine then starts but passes nothing
+    ("EasyAntiCheat.exe", "Easy Anti-Cheat is loaded: it can conflict with WinDivert, close the game and its launcher, or reboot"),
+    ("EasyAntiCheat_EOS.exe", "Easy Anti-Cheat (EOS) is loaded: it can conflict with WinDivert, close the game and its launcher, or reboot"),
+    ("BEService.exe", "BattlEye is loaded: it can conflict with WinDivert, close the game and its launcher, or reboot"),
+    ("vgc.exe", "Riot Vanguard is loaded: it can conflict with WinDivert, close the game and its launcher, or reboot"),
 ];
 #[cfg(unix)]
 const CONFLICTS: [(&str, &str); 3] = [
@@ -758,6 +764,23 @@ pub fn doctor(layout: &Layout) -> Result<(), String> {
             check(false, "", advice);
         }
     }
+    // a hosts line for YouTube, Discord, Telegram... overrides DNS and the bypass; guides for ad blocking
+    // leave `0.0.0.0 xxx.googlevideo.com` lines that stop the video with any strategy
+    // (field reports 2024-2026). The details: `netfreedom hosts`.
+    let pinned = fs::read_to_string(crate::tools::hosts_path())
+        .map(|t| crate::tools::custom_hosts_entries(&t).iter().filter(|l| crate::tools::pins_managed_site(l)).count())
+        .unwrap_or(0);
+    check(
+        pinned == 0,
+        "hosts file does not pin the sites NetFreedom works with",
+        &format!(
+            "{pinned} {}",
+            ui::tr(
+                "строк в hosts закрепляют адреса YouTube, Discord и других сайтов: DNS и обход их обходят, видео может не грузиться. Смотрите: netfreedom hosts",
+                "hosts lines pin the addresses of YouTube, Discord or other sites: DNS and the bypass go around them and video may not load. See: netfreedom hosts"
+            )
+        ),
+    );
     if backend::engine_running() {
         println!("      the packet engine is running right now");
     }

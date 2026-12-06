@@ -15,8 +15,8 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! QUIC Initial detection, ported 1:1 from zapret v72.9 (`IsQUICInitial`, `QUICDraftVersion`)
-//! so the native engine picks exactly the packets winws would treat as QUIC Initials.
+//! QUIC Initial detection, ported 1:1 from the reference implementation (`IsQUICInitial`, `QUICDraftVersion`)
+//! so the native engine picks exactly the packets the reference engine would treat as QUIC Initials.
 
 const MAX_CID: usize = 20;
 
@@ -80,7 +80,7 @@ pub fn is_quic_initial(d: &[u8]) -> bool {
         return false;
     }
     let Some((payload_len, _)) = varint(d, off) else { return false };
-    // zapret adds the payload length value itself to the offset (not the varint size)
+    // The reference engine adds the payload length value itself to the offset (not the varint size)
     off = off.saturating_add(payload_len as usize);
     off <= d.len() && payload_len >= 96
 }

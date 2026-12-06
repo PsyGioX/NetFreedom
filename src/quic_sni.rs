@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! Reads the TLS server name out of a QUIC Initial packet, the way zapret does
+//! Reads the TLS server name out of a QUIC Initial packet, the way the reference engine does
 //! (`QUICDecryptInitial`, `QUICDefragCrypto`, `IsQUICCryptoHello` in `nfq/protocol.c`): derive the
 //! Initial keys from the destination connection id, remove header protection, decrypt, collect
 //! the CRYPTO frames and parse the ClientHello they carry. Nothing secret is involved: Initial
@@ -26,7 +26,7 @@ use crate::quic::{draft_version, is_v2, varint};
 use crate::tls;
 
 const MAX_CID: usize = 20;
-/// zapret reassembles into a 1500-byte buffer with a 10-byte prefix; a Chrome hello with the
+/// The reference engine reassembles into a 1500-byte buffer with a 10-byte prefix; a Chrome hello with the
 /// post-quantum key share and ECH is already about that large, so the limit here is wider.
 const MAX_CRYPTO: usize = 4096;
 
@@ -110,7 +110,7 @@ pub fn decrypt_initial(d: &[u8]) -> Option<Vec<u8>> {
 
 /// The CRYPTO data of a client's Initial packets, collected over one or more datagrams. A modern
 /// browser's ClientHello (post-quantum key share) does not fit into one 1200-byte Initial, so it
-/// travels in two datagrams and the server name may be in either of them (zapret keeps the first
+/// travels in two datagrams and the server name may be in either of them (the reference engine keeps the first
 /// datagram back and reads the name once the hello is whole; so does the native engine).
 #[derive(Default, Debug)]
 pub struct Crypto {
@@ -119,7 +119,7 @@ pub struct Crypto {
 }
 
 impl Crypto {
-    /// Adds the CRYPTO frames of one decrypted Initial (zapret's `QUICDefragCrypto`). `false` on
+    /// Adds the CRYPTO frames of one decrypted Initial (the reference engine's `QUICDefragCrypto`). `false` on
     /// any other frame type or a malformed frame; nothing is kept then.
     pub fn feed(&mut self, frames: &[u8]) -> bool {
         let (mut buf, mut ranges) = (self.buf.clone(), self.ranges.clone());

@@ -3,7 +3,7 @@
 
     python3 tools/validate_offline.py /path/to/nfqws /path/to/lists /path/to/bin
 (the lists dir must contain list-*.txt / ipset-*.txt, the bin dir the *.bin fakes; Linux only).
-Expands the placeholders the same way as src/capture.rs, drops the Windows-only --wf-* options and
+Expands the placeholders the same way as src/capture.rs, drops the Windows-only --nf-capture-* options and
 reports duplicates (two names must never expand to the same arguments) and rejected arguments.
 """
 import pathlib
@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import gen_strategies as g  # noqa: E402
+from optnames import to_nfqws
 
 
 def main():
@@ -29,8 +30,8 @@ def main():
             for t in tpl:
                 for k, v in subst:
                     t = t.replace(k, v)
-                if not t.startswith("--wf-"):
-                    args.append(t)
+                if not t.startswith("--nf-capture-"):
+                    args.append(to_nfqws(t) or t)
             if tuple(args) in seen:
                 print(f"DUPLICATE {name}/{kind} == {seen[tuple(args)]}")
                 bad += 1
