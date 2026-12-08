@@ -195,7 +195,7 @@ mod tests {
         // the heavy variant keeps the 1250-byte payload on the fallback ports (cutoff n4 = 3 packets)
         assert_eq!(of("warp-heavy").game, 10 * 1250 * 3);
         // two different fakes, 3 copies each
-        assert_eq!(of("warp-mix").connect, (1200 + 1357) * 3);
+        assert_eq!(of("warp-mix").connect, (1200 + 1200) * 3);
     }
 
     #[test]

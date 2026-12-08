@@ -274,7 +274,7 @@ pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, r: &mut u3
             keyshare.extend_from_slice(&g_ks.to_be_bytes());
             keyshare.extend_from_slice(&[0, 1, 0]);
             keyshare.extend(x25519_share(r));
-            let sigalgs = list16(&[0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601]);
+            let sigalgs = list16(&[g_cs, 0x0904, 0x0905, 0x0906, 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601]);
             let ech_len = [144, 176, 208, 240][below(r, 4)];
             let ech = ech_grease(r, ech_len);
             let mut mid: Vec<Vec<u8>> = vec![
@@ -289,7 +289,7 @@ pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, r: &mut u3
             if quic {
                 mid.push(alpn(&["h3"]));
                 mid.push(ext(0x002b, &[4, (g_ver >> 8) as u8, g_ver as u8, 3, 4]));
-                mid.push(ext(0x4469, &[0, 3, 2, b'h', b'3']));
+                mid.push(ext(0x44cd, &[0, 3, 2, b'h', b'3']));
                 mid.push(quic_params(b, quic_scid.unwrap_or(&[]), r));
             } else {
                 ciphers.extend_from_slice(&[0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035]);
@@ -301,7 +301,7 @@ pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, r: &mut u3
                 mid.push(ext(0x0005, &[1, 0, 0, 0, 0]));
                 mid.push(ext(0x0012, &[]));
                 mid.push(ext(0x002b, &[6, (g_ver >> 8) as u8, g_ver as u8, 3, 4, 3, 3]));
-                mid.push(ext(0x4469, &[0, 3, 2, b'h', b'2']));
+                mid.push(ext(0x44cd, &[0, 3, 2, b'h', b'2']));
             }
             shuffle(&mut mid, r);
             let mut all = ext(g1, &[]);
@@ -440,18 +440,32 @@ pub fn quic_fake(m: &Mask, r: &mut u32) -> Vec<u8> {
     d
 }
 
-/// A masked fake HTTP request.
+/// Names the default HTTP fake (a rule without `--nf-mask`) draws from: large public sites, so that
+/// the decoy says nothing about the user or about the site really being opened.
+const DEFAULT_HTTP_HOSTS: &str = "ya.ru,vk.com,mail.ru,www.google.com,www.microsoft.com";
+
+/// The default fake HTTP request, built anew for every connection.
+pub fn default_http_fake(r: &mut u32) -> Vec<u8> {
+    static MASK: std::sync::OnceLock<Mask> = std::sync::OnceLock::new();
+    http_fake(MASK.get_or_init(|| Mask::parse(DEFAULT_HTTP_HOSTS).expect("the built-in pool is valid")), r)
+}
+
+/// A fake HTTP request in the shape of a current browser's first visit: its header order, no cookies,
+/// no referrer, nothing copied from the real request, and small enough for one segment.
 pub fn http_fake(m: &Mask, r: &mut u32) -> Vec<u8> {
     let b = m.browser(r);
     let host = m.host(r).to_owned();
-    let (ua, lang) = match b {
-        Browser::Chrome => (format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Safari/537.36", 140 + below(r, 9)), "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7"),
-        Browser::Firefox => {
-            let v = 136 + below(r, 10);
-            (format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{v}.0) Gecko/20100101 Firefox/{v}.0"), "ru-RU,ru;q=0.8,en-US;q=0.5,en;q=0.3")
+    match b {
+        Browser::Chrome => {
+            let v = 154 + below(r, 5);
+            format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\nUpgrade-Insecure-Requests: 1\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\r\nAccept-Encoding: gzip, deflate\r\nAccept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7\r\n\r\n")
         }
-    };
-    format!("GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {ua}\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\r\nAccept-Language: {lang}\r\nAccept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\nUpgrade-Insecure-Requests: 1\r\n\r\n").into_bytes()
+        Browser::Firefox => {
+            let v = 150 + below(r, 5);
+            format!("GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{v}.0) Gecko/20100101 Firefox/{v}.0\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nAccept-Language: ru-RU,ru;q=0.8,en-US;q=0.5,en;q=0.3\r\nAccept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\nUpgrade-Insecure-Requests: 1\r\nPriority: u=0, i\r\n\r\n")
+        }
+    }
+    .into_bytes()
 }
 
 #[cfg(test)]
@@ -536,7 +550,7 @@ mod tests {
             let types: Vec<u16> = p.exts.iter().map(|e| e.0).collect();
             assert_eq!(types.iter().collect::<HashSet<_>>().len(), types.len(), "no extension twice");
             assert!(is_grease(types[0]) && is_grease(*types.last().unwrap()) && types[0] != *types.last().unwrap(), "GREASE first and last");
-            for t in [0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005, 0x0012, 0x000d, 0x0033, 0x002d, 0x002b, 0x001b, 0x4469, 0xfe0d] {
+            for t in [0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005, 0x0012, 0x000d, 0x0033, 0x002d, 0x002b, 0x001b, 0x44cd, 0xfe0d] {
                 assert!(types.contains(&t), "missing extension {t:#x}");
             }
             // the engine's own parser finds the name, and it is one of ours
@@ -699,5 +713,22 @@ mod tests {
         }
         // the engine builds a few per new QUIC flow; even a debug build must stay far from a visible delay
         assert!(t.elapsed().as_millis() < 4000, "{:?} for 200", t.elapsed());
+    }
+
+    #[test]
+    fn the_default_http_fake_varies_fits_a_segment_and_carries_nothing_personal() {
+        let mut r = 1u32;
+        let mut seen = HashSet::new();
+        for _ in 0..200 {
+            let f = default_http_fake(&mut r);
+            assert!(crate::http::is_request(&f) && f.len() < 700, "{}", f.len());
+            let s = String::from_utf8(f).unwrap();
+            assert!(s.ends_with("\r\n\r\n") && s.matches("\r\n\r\n").count() == 1);
+            for private in ["Cookie:", "Referer:", "Authorization:", "iana.org"] {
+                assert!(!s.contains(private), "{private}");
+            }
+            seen.insert(s);
+        }
+        assert!(seen.len() > 20, "{} different requests", seen.len());
     }
 }

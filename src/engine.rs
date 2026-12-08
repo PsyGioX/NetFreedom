@@ -287,8 +287,6 @@ impl TcpSpec {
     }
 }
 
-/// The reference engine's built-in fake HTTP request (`fake_http_request_default`, MIT licence).
-const FAKE_HTTP: &[u8] = b"GET / HTTP/1.1\r\nHost: www.iana.org\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/109.0\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\r\nAccept-Encoding: gzip, deflate, br\r\n\r\n";
 
 #[derive(Debug)]
 pub struct Plan {
@@ -1309,7 +1307,7 @@ impl Engine {
             (false, _) => Vec::new(),
             (true, L7::Http) => match &spec.mask {
                 Some(m) => vec![mask::http_fake(m, &mut self.rng)],
-                None => vec![FAKE_HTTP.to_vec()],
+                None => vec![mask::default_http_fake(&mut self.rng)],
             },
             // a masked rule builds every fake anew; the number of fakes per connection stays what the rule says
             (true, _) => match &spec.mask {

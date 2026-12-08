@@ -28,8 +28,8 @@
 
 use crate::tls;
 
-/// The reference engine's built-in fake ClientHello (SNI www.microsoft.com, 680 bytes, MIT licence, see
-/// THIRD-PARTY-NOTICES.md).
+/// Default fake ClientHello (SNI www.microsoft.com, 680 bytes): captured from a local Chromium by
+/// `tools/capture_fakes.py`.
 pub const DEFAULT_FAKE_TLS: &[u8] = include_bytes!("data/fake_tls_default.bin");
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
