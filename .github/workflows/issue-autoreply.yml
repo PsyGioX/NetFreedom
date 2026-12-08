@@ -21,7 +21,7 @@ jobs:
       group: issue-reply-${{ github.event.issue.number }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: .github/issue-replies
           sparse-checkout-cone-mode: true
