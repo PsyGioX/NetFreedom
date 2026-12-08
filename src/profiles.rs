@@ -105,6 +105,8 @@ pub fn all() -> &'static [Profile] {
     use std::sync::OnceLock;
     static ALL: OnceLock<Vec<Profile>> = OnceLock::new();
     ALL.get_or_init(|| {
+        // only the non-test build adds the user's strategies, so `cargo fix` must not drop the `mut`
+        #[cfg_attr(test, allow(unused_mut))]
         let mut v: Vec<Profile> = PROFILES.to_vec();
         #[cfg(not(test))]
         if let Ok(l) = crate::paths::Layout::discover() {
