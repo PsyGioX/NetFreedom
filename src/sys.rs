@@ -100,6 +100,16 @@ pub fn open_url(url: &str) -> bool {
 /// The console's input mode as we found it (`u32::MAX`: nothing to restore).
 static CONSOLE_IN_MODE: AtomicU32 = AtomicU32::new(u32::MAX);
 
+/// Libraries loaded later by name come from System32 only (the imports of the exe itself are covered
+/// by `/DEPENDENTLOADFLAG`, see `.cargo/config.toml`). `WinDivert.dll` is loaded by its full path.
+pub fn restrict_dll_search() {
+    use windows_sys::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    // SAFETY: takes only flags; a failure leaves the default search order in place
+    unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+}
+
 /// UTF-8 code page, ANSI colours, and QuickEdit switched OFF.
 ///
 /// QuickEdit is on by default in cmd.exe / conhost. One click anywhere in the window (to focus

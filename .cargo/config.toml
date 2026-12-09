@@ -17,7 +17,10 @@
 
 # Static CRT: no Visual C++ Redistributable needed on the user's machine.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+# DEPENDENTLOADFLAG 0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): imported DLLs (winmm, iphlpapi, avrt, ...)
+# come from System32 only, so one planted next to the elevated program is not loaded. Windows 10
+# 1607 and later. The release workflow checks that the flag is in the built exe.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
 
 [target.x86_64-pc-windows-gnu]
 linker = "x86_64-w64-mingw32-gcc"

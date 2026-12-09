@@ -112,6 +112,9 @@ NetFreedom - philosophy
 ";
 
 fn main() {
+    // before anything can load a library by name
+    #[cfg(windows)]
+    sys::restrict_dll_search();
     sys::console_init();
     let log = Layout::discover().map(|l| l.utils.join("crash.log")).unwrap_or_else(|_| std::env::temp_dir().join("netfreedom-crash.log"));
     crash::install(log.clone());

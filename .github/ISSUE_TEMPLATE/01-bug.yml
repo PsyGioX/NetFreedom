@@ -41,7 +41,7 @@ body:
     attributes:
       label: Версия NetFreedom
       description: Из меню, из имени файла в Releases или `Cargo.toml`. Если собирали сами, укажите коммит.
-      placeholder: "например, 4.9.2"
+      placeholder: "например, 4.9.3"
     validations:
       required: true
   - type: dropdown

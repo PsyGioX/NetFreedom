@@ -45,6 +45,13 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      - name: Check that DLLs are loaded from System32 only
+        shell: pwsh
+        run: |
+          $cfg = dumpbin /nologo /loadconfig target/release/netfreedom.exe | Out-String
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed' }
+          if ($cfg -notmatch '(?m)^\s*0*800\s+Dependent Load Flag') { throw 'DEPENDENTLOADFLAG 0x800 is missing from netfreedom.exe' }
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: netfreedom-unsigned

@@ -313,6 +313,12 @@ python3 tools/gen_strategies.py > src/profiles_data.rs   # пересборка 
 </details>
 
 <details>
+<summary><b>4.9.3: DLL только из System32 (Windows)</b></summary>
+
+DLL с системным именем, подложенная в папку программы, больше не должна загружаться (Windows 10 1607 и новее, сборка MSVC).
+</details>
+
+<details>
 <summary><b>4.9.2: исправления по аудиту безопасности</b></summary>
 
 Подробности и открытые замечания: `SECURITY-AUDIT-2026-12-09.md`.
