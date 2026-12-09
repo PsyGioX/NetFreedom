@@ -24,7 +24,6 @@
 //! turns it into a readable error plus a pause, and long jobs (`tune`) catch it per scenario and
 //! carry on with the next one.
 
-use std::fs::OpenOptions;
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -51,7 +50,7 @@ pub fn install(log: PathBuf) {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+            if let Ok(mut f) = crate::util::open_append(&path, true) {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let _ = writeln!(f, "[{}] {} {}\n{text}\n", fmt_utc(now), env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
             }

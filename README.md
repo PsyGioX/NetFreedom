@@ -313,6 +313,17 @@ python3 tools/gen_strategies.py > src/profiles_data.rs   # пересборка 
 </details>
 
 <details>
+<summary><b>4.9.2: исправления по аудиту безопасности</b></summary>
+
+Подробности и открытые замечания: `SECURITY-AUDIT-2026-12-09.md`.
+
+- **Linux:** автозапуск включается только из папки, принадлежащей root (например `/opt/netfreedom`).
+- **Linux:** запись и chmod от root больше не идут по символическим ссылкам.
+- **Свои стратегии** принимают только параметры `--nf-...`, без `--nf-hostlist-auto`.
+- **Windows:** `uninstall` не создаёт временный PowerShell-скрипт.
+</details>
+
+<details>
 <summary><b>4.9.1: все .bin-фейки сделаны заново, новый HTTP-фейк по умолчанию</b></summary>
 
 Все `.bin` в `dist/*/bin` и встроенный ClientHello сделаны заново скриптом `tools/capture_fakes.py`, чужие файлы не используются. Набор: 12 файлов вместо 23.

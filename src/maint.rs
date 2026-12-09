@@ -87,14 +87,14 @@ pub fn ipset(layout: &Layout, arg: Option<&str>) -> Result<(), String> {
     }
     // never lose the real list when switching away from it
     if current == IpsetMode::Loaded && !ipset_full(layout).exists() {
-        fs::copy(&file, ipset_full(layout)).map_err(|e| format!("cannot keep a copy of the list: {e}"))?;
+        fs::read(&file).and_then(|d| crate::util::write_atomic(&ipset_full(layout), &d)).map_err(|e| format!("cannot keep a copy of the list: {e}"))?;
     }
     let text = match want {
         IpsetMode::None => format!("{IPSET_NONE}\n"),
         IpsetMode::Any => String::new(),
         IpsetMode::Loaded => fs::read_to_string(ipset_full(layout)).map_err(|_| "no saved list: put your list into lists/ipset-service.txt first".to_string())?,
     };
-    fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    crate::util::write_atomic(&file, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     ui::ok(&format!("ipset filter is now {want:?}. Restart the strategy for it to take effect."));
     Ok(())
 }
@@ -514,6 +514,33 @@ pub fn systemd_unit(exe: &str, start_args: &[String]) -> String {
     )
 }
 
+/// First path that someone other than `owner` or root could change: a folder above `root`, `root`
+/// itself or anything inside it. Symbolic links inside the package count as changeable.
+#[cfg(unix)]
+pub fn writable_by_others(root: &Path, owner: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let trusted = |m: &fs::Metadata| (m.uid() == 0 || m.uid() == owner) && m.mode() & 0o022 == 0;
+    // above the package a sticky folder (like /tmp) is fine: others cannot rename what is not theirs
+    for up in root.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()) {
+        match fs::metadata(up) {
+            Ok(m) if trusted(&m) || (m.uid() == 0 && m.mode() & 0o1000 != 0) => {}
+            _ => return Some(up.to_path_buf()),
+        }
+    }
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(p) = todo.pop() {
+        let Ok(m) = fs::symlink_metadata(&p) else { return Some(p) };
+        if m.file_type().is_symlink() || !trusted(&m) {
+            return Some(p);
+        }
+        if m.is_dir() {
+            let Ok(rd) = fs::read_dir(&p) else { return Some(p) };
+            todo.extend(rd.flatten().map(|e| e.path()));
+        }
+    }
+    None
+}
+
 #[cfg(unix)]
 const UNIT_PATH: &str = "/etc/systemd/system/netfreedom.service";
 #[cfg(windows)]
@@ -658,6 +685,14 @@ pub fn autostart(args: &[String]) -> Result<(), String> {
             }
             #[cfg(unix)]
             {
+                let root = Path::new(&exe).parent().ok_or("cannot find the program folder")?;
+                if let Some(p) = writable_by_others(root, 0) {
+                    return Err(format!(
+                        "autostart was NOT enabled: the service runs as root, but {} can be changed by a non-root user. Install a root-owned copy and run it from there:\n  sudo cp -r \"{}\" /opt/netfreedom\n  sudo chown -R root:root /opt/netfreedom && sudo chmod -R go-w /opt/netfreedom\n  sudo /opt/netfreedom/netfreedom autostart on --bypass",
+                        p.display(),
+                        root.display()
+                    ));
+                }
                 fs::write(UNIT_PATH, systemd_unit(&exe, &start_args)).map_err(|e| format!("cannot write {UNIT_PATH}: {e}"))?;
                 run_quiet("systemctl", &["daemon-reload"]);
                 // `--now` would start a second engine next to the one that is running at the moment

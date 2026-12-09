@@ -463,7 +463,7 @@ fn append_report(layout: &Layout, lines: &[String]) {
         return;
     }
     use std::io::Write;
-    if let Ok(mut f) = fs::OpenOptions::new().append(true).open(layout.utils.join("tune_report.txt")) {
+    if let Ok(mut f) = crate::util::open_append(&layout.utils.join("tune_report.txt"), false) {
         let _ = writeln!(f, "\nDirect path vs the best tunnel:");
         for l in lines {
             let _ = writeln!(f, "  {l}");
@@ -490,7 +490,7 @@ fn save_report(layout: &Layout, results: &[Result1], a: &TuneArgs, started: u64,
     let mut sorted = results.to_vec();
     rank(&mut sorted);
     let _ = fs::create_dir_all(&layout.utils);
-    let _ = fs::write(layout.utils.join("tune_report.txt"), report_text(&sorted, a, started, finished));
+    let _ = crate::util::write_atomic(&layout.utils.join("tune_report.txt"), report_text(&sorted, a, started, finished).as_bytes());
 }
 
 pub fn run(layout: &Layout, mut a: TuneArgs) -> Result<(), String> {

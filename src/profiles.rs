@@ -163,6 +163,12 @@ pub fn parse_user(text: &str, taken: &dyn Fn(&str) -> bool) -> (Vec<(String, Str
             errors.push(at("arguments must be `--option` or `--option=value`, ASCII, without spaces inside a value"));
             continue;
         }
+        // anything else would go verbatim to nfqws, which runs as root and has options that write
+        // files (--pidfile, --debug=@file, --hostlist-auto)
+        if let Some(bad) = args.iter().find(|a| !a.starts_with("--nf-") || a.starts_with("--nf-hostlist-auto")) {
+            errors.push(at(&format!("`{bad}` is not allowed: only --nf-... options that do not write files")));
+            continue;
+        }
         if !args.iter().any(|a| a.starts_with("--nf-filter-tcp=") || a.starts_with("--nf-filter-udp=")) {
             errors.push(at("no --nf-filter-tcp / --nf-filter-udp: the strategy would select nothing"));
             continue;

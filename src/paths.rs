@@ -84,7 +84,7 @@ impl Layout {
         // that lacks it (an older release did not ship it)
         let user_strategies = self.utils.join(crate::profiles::USER_FILE);
         if !user_strategies.exists() {
-            fs::write(user_strategies, include_str!("../assets/strategies-user.txt"))?;
+            crate::util::write_atomic(&user_strategies, include_str!("../assets/strategies-user.txt").as_bytes())?;
         }
         for (name, body) in [
             ("ipset-exclude-user.txt", "203.0.113.113/32\n"),
@@ -100,7 +100,7 @@ impl Layout {
         ] {
             let p = lists.join(name);
             if !p.exists() {
-                fs::write(p, body)?;
+                crate::util::write_atomic(&p, body.as_bytes())?;
             }
         }
         Ok(())

@@ -176,11 +176,13 @@ fn lists_reachable_by_everyone(lists: &std::path::Path) -> bool {
 /// bundled `nfqws` without the execute bit, and spawning it then fails with "Permission denied".
 /// We run as root here, so give the file back the bit instead of sending the user to `chmod`.
 fn ensure_executable(exe: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(md) = fs::metadata(exe) {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    // through a descriptor opened with O_NOFOLLOW: root must not chmod whatever a link points to
+    let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(exe) else { return };
+    if let Ok(md) = f.metadata() {
         let mode = md.permissions().mode();
-        if mode & 0o111 == 0 {
-            let _ = fs::set_permissions(exe, fs::Permissions::from_mode(mode | 0o755));
+        if md.is_file() && mode & 0o111 == 0 {
+            let _ = f.set_permissions(fs::Permissions::from_mode(mode | 0o755));
         }
     }
 }

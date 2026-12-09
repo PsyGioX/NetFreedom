@@ -71,3 +71,40 @@ fn random_and_mutated_packets_never_panic_the_engine() {
     e.flush_all(&mut io);
     assert!(io.0 > 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn audit_2026_12_planted_links_and_folders_are_not_trusted() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    let d = std::env::temp_dir().join(format!("nf-audit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let pkg = d.join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let mode = |p: &std::path::Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(&d, 0o755);
+    mode(&pkg, 0o755);
+    let victim = d.join("victim");
+    std::fs::write(&victim, "precious").unwrap();
+    mode(&victim, 0o600);
+    symlink(&victim, pkg.join("netfreedom.tmp")).unwrap();
+    crate::util::write_atomic(&pkg.join("netfreedom.cfg"), b"new").unwrap();
+    symlink(&victim, pkg.join("crash.log")).unwrap();
+    assert!(crate::util::open_append(&pkg.join("crash.log"), true).is_err());
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+    mode(&pkg.join("netfreedom.cfg"), 0o644);
+    let me = std::fs::metadata(&pkg).unwrap().uid();
+    assert_eq!(crate::maint::writable_by_others(&pkg, me), Some(pkg.join("crash.log")));
+    std::fs::remove_file(pkg.join("crash.log")).unwrap();
+    assert_eq!(crate::maint::writable_by_others(&pkg, me), None);
+    mode(&pkg.join("netfreedom.cfg"), 0o666);
+    assert_eq!(crate::maint::writable_by_others(&pkg, me), Some(pkg.join("netfreedom.cfg")));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn audit_2026_12_user_strategies_cannot_pass_engine_options_that_write_files() {
+    for bad in ["--pidfile=/etc/passwd", "--debug=@/etc/x", "--uid=0:0", "--nf-hostlist-auto=/etc/x", "--nf-hostlist-auto-debug=/etc/x"] {
+        let (rows, errors) = crate::profiles::parse_user(&format!("x | y | --nf-filter-tcp=443 {bad}"), &|_| false);
+        assert!(rows.is_empty() && errors.len() == 1, "{bad}");
+    }
+}

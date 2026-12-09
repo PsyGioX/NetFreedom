@@ -19,7 +19,6 @@
 //! Services, processes, registry and the folder-safety logic are native; only the Defender
 //! exclusion cleanup still needs PowerShell (there is no stable native API for it).
 
-use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -89,19 +88,13 @@ pub(crate) fn folder_problem(root: &Path) -> Option<String> {
 }
 
 fn run_powershell_script(body: &str, root: &Path) {
-    let file = std::env::temp_dir().join(format!("nf-cleanup-{}.ps1", std::process::id()));
-    if fs::write(&file, body).is_err() {
-        ui::skip("cannot write a temporary script, Defender exclusions not checked");
-        return;
-    }
+    // -EncodedCommand: no temporary script that a non-elevated process could swap before it runs
     let _ = Command::new(crate::util::system_tool("powershell"))
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&file)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &crate::dns::ps::encoded_command(body)])
         .env("NF_ROOT", root)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .status();
-    let _ = fs::remove_file(file);
 }
 
 fn uninstall_warp() -> i32 {

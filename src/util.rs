@@ -89,11 +89,29 @@ pub fn system_tool(name: &str) -> std::path::PathBuf {
 /// half-written settings file behind.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data)?;
+    // the name is predictable and this may run as root: drop whatever sits there and create the file
+    // anew, so that a planted link is never followed
+    let _ = std::fs::remove_file(&tmp);
+    let old = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file());
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    std::io::Write::write_all(&mut f, data)?;
+    if let Some(m) = old {
+        f.set_permissions(m.permissions())?;
+    }
+    drop(f);
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e
     })
+}
+
+/// Opens `path` for appending; on Unix a symbolic link there is refused (see [`write_atomic`]).
+pub fn open_append(path: &std::path::Path, create: bool) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.append(true).create(create);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW);
+    o.open(path)
 }
 
 /// `1 h 02 min` / `4 min 07 s` / `35 s` for session timers.
