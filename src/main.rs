@@ -53,7 +53,7 @@ USAGE
                                       --net adds Wi-Fi/cable, background traffic and latency under load
   netfreedom dns [status|list|bench|set|restore]  encrypted DNS: Cloudflare, Google or Quad9 (DoH on Windows 11, DoT on Linux)
   netfreedom ipset [none|any|loaded]  switch the address filter (no argument: show it)
-  netfreedom fakes [list|set ..]      show / change the fake packets (discord, game)
+  netfreedom fakes [list|set ..|check|regen]  show / change / audit / rebuild the fake packets
   netfreedom discord-clean            clear the Discord cache (fixes stuck voice / updates)
   netfreedom autostart <on|off|status|run>  run at logon (Windows task) / boot (systemd);
                                       on [--bypass] [--strategy <n>] [--delay <s>] (default delay 15 s), run = start it now

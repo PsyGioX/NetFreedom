@@ -240,7 +240,9 @@ pub fn fakes(layout: &Layout, args: &[String]) -> Result<(), String> {
             ui::ok(&format!("{slot} is now {name}"));
             Ok(())
         }
-        _ => Err("use: netfreedom fakes [list | set <discord|game> <file.bin>]".into()),
+        Some("check") => crate::fakecheck::check(layout),
+        Some("regen") => crate::fakecheck::regen(layout, &args[1..]),
+        _ => Err("use: netfreedom fakes [list | set <discord|game> <file.bin> | check | regen [--dry-run]]".into()),
     }
 }
 

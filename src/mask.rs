@@ -55,7 +55,7 @@ pub fn next32(r: &mut u32) -> u32 {
     x
 }
 
-fn below(r: &mut u32, n: usize) -> usize {
+pub fn below(r: &mut u32, n: usize) -> usize {
     (next32(r) >> 8) as usize % n.max(1)
 }
 
@@ -84,6 +84,14 @@ pub struct Mask {
     pub hosts: Vec<String>,
     /// `None`: a browser is chosen at random for every fake (a mixed population, like real life).
     pub browser: Option<Browser>,
+    /// `ech` in the list: add an ECH GREASE extension. Off by default: TSPU has dropped every ClientHello that
+    /// carries both an ECH extension and an SNI on Cloudflare ranges since November 2024 (FBK report, 2026), and
+    /// the Chromium 158 capture in `tools/verify_fakes.py` sends none either.
+    pub ech: bool,
+    /// `pq` in the list: a Chrome QUIC fake carries the X25519MLKEM768 key share like real Chrome 158 and so
+    /// travels in two datagrams. Off by default (one datagram, a smaller burst). TLS fakes never carry it:
+    /// a 1.7 KB hello does not fit into one TCP segment.
+    pub pq: bool,
 }
 
 pub const MAX_HOSTS: usize = 64;
@@ -96,15 +104,18 @@ fn valid_host(h: &str) -> bool {
 }
 
 impl Mask {
-    /// `a.example,b.example` plus optionally `chrome`, `firefox` or `mixed` anywhere in the list.
+    /// `a.example,b.example` plus optionally `chrome`, `firefox` or `mixed`, `ech`, `pq` anywhere in the list.
     pub fn parse(s: &str) -> Result<Mask, String> {
         let mut hosts = Vec::new();
         let mut browser = None;
+        let (mut ech, mut pq) = (false, false);
         for item in s.split(',').map(|i| i.trim().to_ascii_lowercase()).filter(|i| !i.is_empty()) {
             match item.as_str() {
                 "chrome" => browser = Some(Browser::Chrome),
                 "firefox" => browser = Some(Browser::Firefox),
                 "mixed" => browser = None,
+                "ech" => ech = true,
+                "pq" => pq = true,
                 _ if valid_host(&item) => hosts.push(item),
                 _ => return Err(format!("bad host name \"{item}\" in --nf-mask")),
             }
@@ -112,7 +123,7 @@ impl Mask {
         if hosts.is_empty() || hosts.len() > MAX_HOSTS {
             return Err(format!("--nf-mask needs 1..{MAX_HOSTS} host names"));
         }
-        Ok(Mask { hosts, browser })
+        Ok(Mask { hosts, browser, ech, pq })
     }
 
     pub fn host(&self, r: &mut u32) -> &str {
@@ -210,23 +221,57 @@ fn tparam_int(out: &mut Vec<u8>, id: u64, val: u64) {
     tparam(out, id, &v);
 }
 
-/// `quic_transport_parameters` as quiche (Chrome) and neqo (Firefox) send them, close enough that
-/// a filter reading them sees a browser: the usual flow-control limits, a GREASE parameter.
+/// A GREASE QUIC version (RFC 9000 section 15): every byte has the form 0x?a.
+fn grease_version(r: &mut u32) -> u32 {
+    (next32(r) & 0xf0f0_f0f0) | 0x0a0a_0a0a
+}
+
+/// `quic_transport_parameters`. Chrome 158 (quiche), as captured from a real Chromium by
+/// `tools/verify_fakes.py`: the usual limits, `max_datagram_frame_size`, Google's `0x3128` ("ORIG"),
+/// `version_information` with a GREASE version in a random place, one GREASE parameter whose id is a
+/// large 62-bit number, and, new since 2025, ALL of them in a fresh random order for every connection.
+/// Firefox (neqo) keeps its fixed order.
 fn quic_params(b: Browser, scid: &[u8], r: &mut u32) -> Vec<u8> {
     let mut p = Vec::new();
     match b {
         Browser::Chrome => {
-            tparam_int(&mut p, 0x04, 15_728_640);
-            tparam_int(&mut p, 0x05, 6_291_456);
-            tparam_int(&mut p, 0x06, 6_291_456);
-            tparam_int(&mut p, 0x07, 6_291_456);
-            tparam_int(&mut p, 0x08, 100);
-            tparam_int(&mut p, 0x09, 103);
-            tparam_int(&mut p, 0x01, 30_000);
-            tparam_int(&mut p, 0x03, 1472);
-            tparam_int(&mut p, 0x0e, 4);
-            tparam(&mut p, 0x0f, scid);
-            tparam(&mut p, 0x11, &[0, 0, 0, 1, 0, 0, 0, 1]);
+            let mut items: Vec<Vec<u8>> = Vec::new();
+            let mut one = |id: u64, val: &[u8]| {
+                let mut v = Vec::new();
+                tparam(&mut v, id, val);
+                items.push(v);
+            };
+            let int = |x: u64| {
+                let mut v = Vec::new();
+                varint(&mut v, x);
+                v
+            };
+            one(0x01, &int(30_000));
+            one(0x03, &int(1472));
+            one(0x04, &int(15_728_640));
+            one(0x05, &int(6_291_456));
+            one(0x06, &int(6_291_456));
+            one(0x07, &int(6_291_456));
+            one(0x08, &int(100));
+            one(0x09, &int(103));
+            one(0x0f, scid);
+            one(0x20, &int(65_536));
+            one(0x3128, b"ORIG");
+            let (g, v1) = (grease_version(r), 1u32);
+            let (first, second) = if next32(r) & 0x100 == 0 { (g, v1) } else { (v1, g) };
+            let mut vi = v1.to_be_bytes().to_vec();
+            vi.extend_from_slice(&first.to_be_bytes());
+            vi.extend_from_slice(&second.to_be_bytes());
+            one(0x11, &vi);
+            // 27 + 31 * N, N up to (2^62 - 28) / 31: an 8-byte varint like the ones Chrome sends
+            let n = (((next32(r) as u64) << 32) | next32(r) as u64) % (((1u64 << 62) - 28) / 31);
+            let len = 4 + below(r, 9);
+            let junk = random_bytes(r, len);
+            one(27 + 31 * n, &junk);
+            shuffle(&mut items, r);
+            for i in items {
+                p.extend(i);
+            }
         }
         Browser::Firefox => {
             tparam_int(&mut p, 0x01, 30_000);
@@ -238,10 +283,10 @@ fn quic_params(b: Browser, scid: &[u8], r: &mut u32) -> Vec<u8> {
             tparam_int(&mut p, 0x09, 16);
             tparam_int(&mut p, 0x0e, 8);
             tparam(&mut p, 0x0f, scid);
+            let n = below(r, 4) + 1;
+            tparam(&mut p, 27 + 31 * (1 + below(r, 400) as u64), &random_bytes(r, n));
         }
     }
-    let n = below(r, 4) + 1;
-    tparam(&mut p, 27 + 31 * (1 + below(r, 400) as u64), &random_bytes(r, n));
     ext(0x0039, &p)
 }
 
@@ -252,15 +297,89 @@ fn shuffle<T>(v: &mut [T], r: &mut u32) {
     }
 }
 
+/// X25519MLKEM768 (TLS group 0x11EC, the default hybrid of Chrome since 131 and Firefox since 132).
+pub const X25519_MLKEM768: u16 = 0x11ec;
+
+/// An ML-KEM-768 encapsulation key look-alike: 3 x 256 coefficients below q = 3329, packed 12 bits
+/// each (1152 bytes), then a 32-byte seed. A receiver that runs the FIPS 203 modulus check on it
+/// (a filter could) finds every coefficient in range, like in a real key.
+fn mlkem768_key(r: &mut u32) -> Vec<u8> {
+    let mut k = Vec::with_capacity(1184);
+    for _ in 0..384 {
+        let a = (next32(r) >> 8) % 3329;
+        let b = (next32(r) >> 8) % 3329;
+        k.push(a as u8);
+        k.push(((a >> 8) | ((b & 0xf) << 4)) as u8);
+        k.push((b >> 4) as u8);
+    }
+    k.extend(random_bytes(r, 32));
+    k
+}
+
+/// The `trust_anchors` extension (TLS Trust Anchor Identifiers, draft-ietf-tls-trust-anchor-ids,
+/// experimental code point 0xCA34) exactly as Chromium 158 sends it: a fixed list of trust anchor ids
+/// of its root store. Real Chrome of this version sends these 186 bytes in every ClientHello, TCP and QUIC.
+const TAI_EXT: u16 = 0xca34;
+static CHROME_TAI: &[u8] = &[
+    0x00, 0xb8, 0x05, 0x82, 0xdf, 0x13, 0x02, 0x01, 0x05, 0x82, 0xdf, 0x13, 0x02, 0x06, 0x05, 0x82,
+    0xdf, 0x13, 0x02, 0x0d, 0x05, 0x82, 0xdf, 0x13, 0x02, 0x0e, 0x05, 0x82, 0xdf, 0x13, 0x02, 0x0f,
+    0x05, 0x82, 0xdf, 0x13, 0x02, 0x12, 0x05, 0x82, 0xdf, 0x13, 0x02, 0x13, 0x05, 0x82, 0xdf, 0x13,
+    0x02, 0x14, 0x08, 0x83, 0x9a, 0x64, 0x8c, 0x9b, 0x2d, 0x01, 0x07, 0x08, 0x83, 0x9a, 0x64, 0x8c,
+    0x9b, 0x2d, 0x01, 0x08, 0x08, 0x83, 0x9a, 0x64, 0x8c, 0x9b, 0x2d, 0x01, 0x09, 0x08, 0x83, 0x9a,
+    0x64, 0x8c, 0x9b, 0x2d, 0x01, 0x0a, 0x08, 0x83, 0x9a, 0x64, 0x8c, 0x9b, 0x2d, 0x01, 0x0b, 0x08,
+    0x83, 0x9a, 0x64, 0x8c, 0x9b, 0x2d, 0x01, 0x0c, 0x08, 0x83, 0x9a, 0x64, 0x8c, 0x9b, 0x2d, 0x01,
+    0x0d, 0x08, 0x83, 0x9a, 0x64, 0x8c, 0x9b, 0x2d, 0x01, 0x12, 0x08, 0x83, 0x9a, 0x64, 0x8c, 0x9b,
+    0x2d, 0x01, 0x13, 0x04, 0xd6, 0x79, 0x09, 0x01, 0x04, 0xd6, 0x79, 0x09, 0x04, 0x04, 0xd6, 0x79,
+    0x09, 0x05, 0x04, 0xd6, 0x79, 0x09, 0x06, 0x04, 0xd6, 0x79, 0x09, 0x07, 0x04, 0xd6, 0x79, 0x09,
+    0x08, 0x04, 0xd6, 0x79, 0x09, 0x0a, 0x04, 0xd6, 0x79, 0x09, 0x0b, 0x04, 0xd6, 0x79, 0x09, 0x0c,
+    0x04, 0xd6, 0x79, 0x09, 0x0d, 0x04, 0xd6, 0x79, 0x09, 0x0f,
+];
+
 /// The handshake message (type 1 and its 3-byte length, no record header) of a ClientHello for
 /// `host`. `quic_scid` is `Some` for the hello inside a QUIC Initial: TLS 1.3 only, ALPN h3, no
-/// session id, transport parameters, as the browsers' HTTP/3 stacks send it.
-pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, r: &mut u32) -> Vec<u8> {
+/// session id, transport parameters, as the browsers' HTTP/3 stacks send it. `ech`: add ECH GREASE;
+/// `pq`: add the X25519MLKEM768 share (QUIC only, see [`Mask::pq`]).
+pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, ech: bool, pq: bool, r: &mut u32) -> Vec<u8> {
     let quic = quic_scid.is_some();
+    let pq = pq && quic;
     let mut random = [0u8; 32];
     fill(r, &mut random);
 
     let (ciphers, exts): (Vec<u16>, Vec<u8>) = match b {
+        Browser::Chrome if quic => {
+            // Chrome's HTTP/3 stack sends no GREASE at all (captured from Chromium 158)
+            let groups: &[u16] = if pq { &[X25519_MLKEM768, 0x001d, 0x0017, 0x0018] } else { &[0x001d, 0x0017, 0x0018] };
+            let mut shares = Vec::new();
+            if pq {
+                shares.extend_from_slice(&X25519_MLKEM768.to_be_bytes());
+                put16(&mut shares, 1216);
+                shares.extend(mlkem768_key(r));
+                shares.extend(random_bytes(r, 32));
+            }
+            shares.extend(x25519_share(r));
+            let mut keyshare = vec![];
+            put16(&mut keyshare, shares.len());
+            keyshare.extend(shares);
+            let mut mid: Vec<Vec<u8>> = vec![
+                server_name(host),
+                ext(0x000a, &list16(groups)),
+                ext(0x000d, &list16(&[0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0201])),
+                ext(0x0033, &keyshare),
+                ext(0x002d, &[1, 1]),
+                ext(0x001b, &[2, 0, 2]),
+                ext(0x002b, &[2, 3, 4]),
+                alpn(&["h3"]),
+                ext(0x44cd, &[0, 3, 2, b'h', b'3']),
+                ext(TAI_EXT, CHROME_TAI),
+                quic_params(b, quic_scid.unwrap_or(&[]), r),
+            ];
+            if ech {
+                let ech_len = [144, 176, 208, 240][below(r, 4)];
+                mid.push(ech_grease(r, ech_len));
+            }
+            shuffle(&mut mid, r);
+            (vec![0x1301, 0x1302, 0x1303], mid.concat())
+        }
         Browser::Chrome => {
             let (g_cs, g_grp, g_ver, g_ks) = (grease(r), grease(r), grease(r), grease(r));
             let g1 = grease(r);
@@ -275,8 +394,6 @@ pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, r: &mut u3
             keyshare.extend_from_slice(&[0, 1, 0]);
             keyshare.extend(x25519_share(r));
             let sigalgs = list16(&[g_cs, 0x0904, 0x0905, 0x0906, 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601]);
-            let ech_len = [144, 176, 208, 240][below(r, 4)];
-            let ech = ech_grease(r, ech_len);
             let mut mid: Vec<Vec<u8>> = vec![
                 server_name(host),
                 ext(0x000a, &list16(&[g_grp, 0x001d, 0x0017, 0x0018])),
@@ -284,25 +401,22 @@ pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, r: &mut u3
                 ext(0x0033, &keyshare),
                 ext(0x002d, &[1, 1]),
                 ext(0x001b, &[2, 0, 2]),
-                ech,
+                ext(TAI_EXT, CHROME_TAI),
             ];
-            if quic {
-                mid.push(alpn(&["h3"]));
-                mid.push(ext(0x002b, &[4, (g_ver >> 8) as u8, g_ver as u8, 3, 4]));
-                mid.push(ext(0x44cd, &[0, 3, 2, b'h', b'3']));
-                mid.push(quic_params(b, quic_scid.unwrap_or(&[]), r));
-            } else {
-                ciphers.extend_from_slice(&[0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035]);
-                mid.push(ext(0x0017, &[]));
-                mid.push(ext(0xff01, &[0]));
-                mid.push(ext(0x000b, &[1, 0]));
-                mid.push(ext(0x0023, &[]));
-                mid.push(alpn(&["h2", "http/1.1"]));
-                mid.push(ext(0x0005, &[1, 0, 0, 0, 0]));
-                mid.push(ext(0x0012, &[]));
-                mid.push(ext(0x002b, &[6, (g_ver >> 8) as u8, g_ver as u8, 3, 4, 3, 3]));
-                mid.push(ext(0x44cd, &[0, 3, 2, b'h', b'2']));
+            if ech {
+                let ech_len = [144, 176, 208, 240][below(r, 4)];
+                mid.push(ech_grease(r, ech_len));
             }
+            ciphers.extend_from_slice(&[0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035]);
+            mid.push(ext(0x0017, &[]));
+            mid.push(ext(0xff01, &[0]));
+            mid.push(ext(0x000b, &[1, 0]));
+            mid.push(ext(0x0023, &[]));
+            mid.push(alpn(&["h2", "http/1.1"]));
+            mid.push(ext(0x0005, &[1, 0, 0, 0, 0]));
+            mid.push(ext(0x0012, &[]));
+            mid.push(ext(0x002b, &[6, (g_ver >> 8) as u8, g_ver as u8, 3, 4, 3, 3]));
+            mid.push(ext(0x44cd, &[0, 3, 2, b'h', b'2']));
             shuffle(&mut mid, r);
             let mut all = ext(g1, &[]);
             for e in mid {
@@ -349,7 +463,9 @@ pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, r: &mut u3
                 e.push(ext(0x001c, &[0x40, 0x01]));
                 e.push(ext(0x001b, &[6, 0, 1, 0, 2, 0, 3]));
             }
-            e.push(ech_grease(r, 239));
+            if ech {
+                e.push(ech_grease(r, 239));
+            }
             (ciphers, e.concat())
         }
     };
@@ -383,7 +499,7 @@ pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, r: &mut u3
 pub fn tls_fake(m: &Mask, real: &[u8], r: &mut u32) -> Vec<u8> {
     let b = m.browser(r);
     let host = m.host(r).to_owned();
-    let hs = client_hello(b, &host, None, r);
+    let hs = client_hello(b, &host, None, m.ech, false, r);
     let mut rec = vec![0x16, 0x03, 0x01];
     put16(&mut rec, hs.len());
     rec.extend(hs);
@@ -393,51 +509,132 @@ pub fn tls_fake(m: &Mask, real: &[u8], r: &mut u32) -> Vec<u8> {
     rec
 }
 
-/// A masked fake QUIC Initial datagram: valid, encrypted with the keys derived from its own random
-/// connection id, padded to the size the imitated browser pads to.
-pub fn quic_fake(m: &Mask, r: &mut u32) -> Vec<u8> {
-    let b = m.browser(r);
-    let host = m.host(r).to_owned();
-    let mut dcid = [0u8; 8];
-    fill(r, &mut dcid);
-    let scid = match b {
-        Browser::Chrome => Vec::new(),
-        Browser::Firefox => random_bytes(r, 8),
-    };
-    let hs = client_hello(b, &host, Some(&scid), r);
-    let target: usize = match b {
-        Browser::Chrome => 1250,
-        Browser::Firefox => 1357,
-    };
-
-    let mut frames = vec![0x06, 0x00];
-    varint(&mut frames, hs.len() as u64);
-    frames.extend(hs);
-
-    const PN_LEN: usize = 4;
-    let mut h = vec![0xC0 | (PN_LEN as u8 - 1), 0, 0, 0, 1, dcid.len() as u8];
-    h.extend_from_slice(&dcid);
+/// Header, protected payload and header protection of one client Initial (RFC 9001): `payload` is
+/// the plaintext frames, `pn` the packet number written with `pn_len` bytes. The keys come from `dcid`.
+fn initial_datagram(dcid: &[u8], scid: &[u8], pn: u32, pn_len: usize, payload: &[u8]) -> Vec<u8> {
+    let mut h = vec![0xC0 | (pn_len as u8 - 1), 0, 0, 0, 1, dcid.len() as u8];
+    h.extend_from_slice(dcid);
     h.push(scid.len() as u8);
-    h.extend_from_slice(&scid);
+    h.extend_from_slice(scid);
     h.push(0); // token length
-    let fixed = h.len() + 2 + PN_LEN + 16;
-    frames.resize(target.saturating_sub(fixed).max(frames.len()), 0);
-    let len = PN_LEN + frames.len() + 16;
-    h.extend_from_slice(&(0x4000 | len as u16).to_be_bytes());
+    h.extend_from_slice(&(0x4000 | (pn_len + payload.len() + 16) as u16).to_be_bytes());
     let pn_off = h.len();
-    h.extend_from_slice(&[0; PN_LEN]); // packet number 0
-
-    let (key, iv, hp) = initial_keys(1, &dcid);
-    let ct = aes128_gcm_encrypt(&key, &iv, &h, &frames);
+    h.extend_from_slice(&pn.to_be_bytes()[4 - pn_len..]);
+    let (key, mut iv, hp) = initial_keys(1, dcid);
+    for k in 0..4 {
+        iv[11 - k] ^= (pn >> (8 * k)) as u8;
+    }
+    let ct = aes128_gcm_encrypt(&key, &iv, &h, payload);
     let mut d = h;
     d.extend(ct);
     let sample: [u8; 16] = d[pn_off + 4..pn_off + 20].try_into().expect("16 bytes");
     let mask = Aes128::new(&hp).encrypt_block(&sample);
     d[0] ^= mask[0] & 0x0f;
-    for i in 0..PN_LEN {
+    for i in 0..pn_len {
         d[pn_off + i] ^= mask[1 + i];
     }
     d
+}
+
+fn vlen(x: usize) -> usize {
+    match x {
+        0..=0x3f => 1,
+        0x40..=0x3fff => 2,
+        _ => 4,
+    }
+}
+
+/// Chrome 158 does not send its ClientHello as one CRYPTO frame. It cuts it into pieces of very
+/// different sizes (a few bytes to several hundred), spreads them over the datagrams in a random
+/// order, and fills what is left of each 1250-byte datagram with a random mix of PING and PADDING
+/// frames; packet numbers are 1 or 2 bytes long. (Captured from Chromium 158 by `tools/verify_fakes.py`;
+/// it is an anti-censorship measure of Chrome itself, so a filter that reads Initials has to cope with it.)
+fn chrome_initials(dcid: &[u8], hs: &[u8], r: &mut u32) -> Vec<Vec<u8>> {
+    const TARGET: usize = 1250;
+    let overhead = |pn_len: usize| 1 + 4 + 1 + dcid.len() + 1 + 1 + 2 + pn_len + 16;
+    // pieces: (offset, length), sizes skewed to small
+    let mut pieces = Vec::new();
+    let mut off = 0;
+    while off < hs.len() {
+        let cap = 1 + below(r, 300);
+        let n = (1 + below(r, cap)).min(hs.len() - off);
+        pieces.push((off, n));
+        off += n;
+    }
+    let frame_len = |(o, n): (usize, usize)| 1 + vlen(o) + vlen(n) + n;
+    let total: usize = pieces.iter().map(|p| frame_len(*p)).sum();
+    let mut n_dg = 1;
+    while total + 40 * n_dg > n_dg * (TARGET - overhead(2)) {
+        n_dg += 1;
+    }
+    let pn_lens: Vec<usize> = (0..n_dg).map(|_| 1 + below(r, 2)).collect();
+    let caps: Vec<usize> = pn_lens.iter().map(|l| TARGET - overhead(*l)).collect();
+    let mut load = vec![0usize; n_dg];
+    let mut assigned: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_dg];
+    shuffle(&mut pieces, r);
+    for (i, p) in pieces.into_iter().enumerate() {
+        let want = if i < n_dg { i } else { below(r, n_dg) };
+        let at = (0..n_dg).map(|k| (want + k) % n_dg).find(|d| load[*d] + frame_len(p) + 24 <= caps[*d]).unwrap_or(want);
+        load[at] += frame_len(p);
+        assigned[at].push(p);
+    }
+    let mut out = Vec::new();
+    for (i, mine) in assigned.into_iter().enumerate() {
+        let mut items: Vec<Vec<u8>> = Vec::new();
+        for (o, n) in mine {
+            let mut f = vec![0x06];
+            varint(&mut f, o as u64);
+            varint(&mut f, n as u64);
+            f.extend_from_slice(&hs[o..o + n]);
+            items.push(f);
+        }
+        for _ in 0..below(r, 6) {
+            items.push(vec![0x01]);
+        }
+        let used: usize = items.iter().map(Vec::len).sum();
+        let mut left = caps[i].saturating_sub(used);
+        let runs = (1 + below(r, 5)).min(left);
+        for k in 0..runs {
+            let n = if k + 1 == runs { left } else { 1 + below(r, left - (runs - k - 1)) };
+            items.push(vec![0; n]);
+            left -= n;
+        }
+        shuffle(&mut items, r);
+        out.push(initial_datagram(dcid, &[], i as u32, pn_lens[i], &items.concat()));
+    }
+    out
+}
+
+/// The masked fake QUIC Initial(s) for one fake: valid, encrypted with the keys derived from their
+/// own random connection id. Firefox: one datagram, one CRYPTO frame, padded to 1357 bytes. Chrome:
+/// the layout of Chrome 158 (see [`chrome_initials`]), one datagram of 1250 bytes, or two with `pq`.
+pub fn quic_fakes(m: &Mask, r: &mut u32) -> Vec<Vec<u8>> {
+    let b = m.browser(r);
+    let host = m.host(r).to_owned();
+    let mut dcid = [0u8; 8];
+    fill(r, &mut dcid);
+    match b {
+        Browser::Chrome => {
+            let hs = client_hello(b, &host, Some(&[]), m.ech, m.pq, r);
+            chrome_initials(&dcid, &hs, r)
+        }
+        Browser::Firefox => {
+            let scid = random_bytes(r, 8);
+            let hs = client_hello(b, &host, Some(&scid), m.ech, false, r);
+            let mut frames = vec![0x06, 0x00];
+            varint(&mut frames, hs.len() as u64);
+            frames.extend(hs);
+            const PN_LEN: usize = 4;
+            let fixed = 1 + 4 + 1 + dcid.len() + 1 + scid.len() + 1 + 2 + PN_LEN + 16;
+            frames.resize(1357usize.saturating_sub(fixed).max(frames.len()), 0);
+            vec![initial_datagram(&dcid, &scid, 0, PN_LEN, &frames)]
+        }
+    }
+}
+
+/// The first datagram of [`quic_fakes`].
+pub fn quic_fake(m: &Mask, r: &mut u32) -> Vec<u8> {
+    quic_fakes(m, r).swap_remove(0)
 }
 
 /// Names the default HTTP fake (a rule without `--nf-mask`) draws from: large public sites, so that
@@ -457,11 +654,11 @@ pub fn http_fake(m: &Mask, r: &mut u32) -> Vec<u8> {
     let host = m.host(r).to_owned();
     match b {
         Browser::Chrome => {
-            let v = 154 + below(r, 5);
+            let v = 155 + below(r, 4);
             format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: keep-alive\r\nUpgrade-Insecure-Requests: 1\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\r\nAccept-Encoding: gzip, deflate\r\nAccept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7\r\n\r\n")
         }
         Browser::Firefox => {
-            let v = 150 + below(r, 5);
+            let v = 152 + below(r, 4);
             format!("GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{v}.0) Gecko/20100101 Firefox/{v}.0\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nAccept-Language: ru-RU,ru;q=0.8,en-US;q=0.5,en;q=0.3\r\nAccept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\nUpgrade-Insecure-Requests: 1\r\nPriority: u=0, i\r\n\r\n")
         }
     }
@@ -535,6 +732,10 @@ mod tests {
         }
     }
 
+    /// The extension set of the first TCP ClientHello of Chromium 158.0.8127 (captured on 2026-12-10 by
+    /// `tools/verify_fakes.py`), GREASE left out.
+    const CHROMIUM_158_TCP_EXTS: [u16; 16] = [0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005, 0x0012, 0x000d, 0x0033, 0x002d, 0x002b, 0x001b, 0x44cd, 0xca34];
+
     #[test]
     fn a_chrome_hello_is_well_formed_and_shaped_like_chromes() {
         let m = mask("chrome,ya.ru,vk.com,mail.ru");
@@ -550,9 +751,12 @@ mod tests {
             let types: Vec<u16> = p.exts.iter().map(|e| e.0).collect();
             assert_eq!(types.iter().collect::<HashSet<_>>().len(), types.len(), "no extension twice");
             assert!(is_grease(types[0]) && is_grease(*types.last().unwrap()) && types[0] != *types.last().unwrap(), "GREASE first and last");
-            for t in [0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005, 0x0012, 0x000d, 0x0033, 0x002d, 0x002b, 0x001b, 0x44cd, 0xfe0d] {
-                assert!(types.contains(&t), "missing extension {t:#x}");
-            }
+            // exactly the extensions Chromium 158 sends: nothing missing, nothing extra (no ECH by default)
+            let mut plain: Vec<u16> = types.iter().copied().filter(|t| !is_grease(*t)).collect();
+            plain.sort_unstable();
+            let mut want = CHROMIUM_158_TCP_EXTS.to_vec();
+            want.sort_unstable();
+            assert_eq!(plain, want, "extension set of Chromium 158");
             // the engine's own parser finds the name, and it is one of ours
             let h = tls::parse(&rec).expect("parsed by the engine");
             assert!(m.hosts.iter().any(|x| Some(x.as_str()) == tls::sni(&rec, &h)));
@@ -560,8 +764,35 @@ mod tests {
             let get = |t: u16| &p.exts.iter().find(|e| e.0 == t).unwrap().1;
             assert!(is_grease(u16::from_be_bytes([get(0x000a)[2], get(0x000a)[3]])));
             assert!(is_grease(u16::from_be_bytes([get(0x002b)[1], get(0x002b)[2]])));
-            let ech = get(0xfe0d).len();
-            assert!([42 + 144, 42 + 176, 42 + 208, 42 + 240].contains(&ech), "ECH GREASE length {ech}");
+            assert_eq!(get(0xca34), CHROME_TAI, "trust_anchors as in Chromium 158");
+        }
+    }
+
+    #[test]
+    fn ech_grease_is_only_added_when_asked_for() {
+        for (spec, browser_ech_len) in [("chrome,ya.ru,ech", None), ("firefox,ya.ru,ech", Some(42 + 239))] {
+            let m = mask(spec);
+            let mut r = 17;
+            for _ in 0..60 {
+                let p = parse_hs(&tls_fake(&m, &[], &mut r)[5..]);
+                let ech = &p.exts.iter().find(|e| e.0 == 0xfe0d).expect("ECH GREASE on request").1;
+                match browser_ech_len {
+                    Some(n) => assert_eq!(ech.len(), n),
+                    None => assert!([42 + 144, 42 + 176, 42 + 208, 42 + 240].contains(&ech.len()), "ECH GREASE length {}", ech.len()),
+                }
+            }
+        }
+        for spec in ["chrome,ya.ru", "firefox,ya.ru", "ya.ru"] {
+            let m = mask(spec);
+            let mut r = 18;
+            for _ in 0..60 {
+                assert!(!parse_hs(&tls_fake(&m, &[], &mut r)[5..]).exts.iter().any(|e| e.0 == 0xfe0d), "{spec}");
+                for d in quic_fakes(&m, &mut r) {
+                    let mut c = crate::quic_sni::Crypto::default();
+                    assert!(c.feed(&crate::quic_sni::decrypt_initial(&d).unwrap()));
+                    let _ = c; // the QUIC side is checked in the Initial tests below
+                }
+            }
         }
     }
 
@@ -586,8 +817,10 @@ mod tests {
         let b = parse_hs(&tls_fake(&m, &[], &mut r)[5..]);
         assert_ne!(a.sid, b.sid);
         let ks = |p: &Parsed| p.exts.iter().find(|e| e.0 == 0x0033).unwrap().1.clone();
-        let ech = |p: &Parsed| p.exts.iter().find(|e| e.0 == 0xfe0d).unwrap().1.clone();
         assert_ne!(ks(&a), ks(&b), "key share");
+        let m = mask("chrome,ya.ru,ech");
+        let ech = |p: &Parsed| p.exts.iter().find(|e| e.0 == 0xfe0d).unwrap().1.clone();
+        let (a, b) = (parse_hs(&tls_fake(&m, &[], &mut r)[5..]), parse_hs(&tls_fake(&m, &[], &mut r)[5..]));
         assert_ne!(ech(&a)[6..38], ech(&b)[6..38], "ECH enc");
     }
 
@@ -605,7 +838,7 @@ mod tests {
             assert_eq!(types[0], 0);
             assert_eq!(*order.get_or_insert(types.clone()), types, "fixed order");
             assert_eq!(p.exts.iter().find(|e| e.0 == 0x0033).unwrap().1.len(), 2 + 36 + 69, "x25519 + secp256r1 shares");
-            assert_eq!(p.exts.iter().find(|e| e.0 == 0xfe0d).unwrap().1.len(), 42 + 239);
+            assert!(!p.exts.iter().any(|e| e.0 == 0xfe0d), "no ECH unless asked for");
         }
     }
 
@@ -633,35 +866,148 @@ mod tests {
         assert_ne!(&rec[44..76], &[0x77; 32][..]);
     }
 
+    /// Extension types of the first QUIC ClientHello of Chromium 158.0.8127 (captured 2026-12-10): no GREASE, no ECH.
+    const CHROMIUM_158_QUIC_EXTS: [u16; 11] = [0x0000, 0x000a, 0x000d, 0x0033, 0x002d, 0x001b, 0x002b, 0x0010, 0x44cd, 0xca34, 0x0039];
+
+    /// What a filter that reads Initials gets out of one fake: the ClientHello reassembled over all
+    /// the datagrams, the frame types met, and whether CRYPTO pieces arrived out of order.
+    struct Flow {
+        hello: Vec<u8>,
+        pings: usize,
+        out_of_order: bool,
+        host: String,
+    }
+
+    fn read_flow(ds: &[Vec<u8>]) -> Flow {
+        use crate::quic_sni::{Crypto, decrypt_initial};
+        let mut c = Crypto::default();
+        let (mut pings, mut out_of_order) = (0, false);
+        let dcid = ds[0][6..14].to_vec();
+        let mut last_off = 0u64;
+        for d in ds {
+            assert!(crate::quic::is_quic_initial(d), "recognised as a QUIC Initial");
+            assert_eq!(&d[6..14], &dcid[..], "one connection id per flow");
+            let frames = decrypt_initial(d).expect("decrypts");
+            assert!(c.feed(&frames), "the engine's reader accepts the frames");
+            let mut o = 0;
+            while o < frames.len() {
+                match frames[o] {
+                    0 => o += 1,
+                    1 => {
+                        pings += 1;
+                        o += 1;
+                    }
+                    6 => {
+                        let (off, n1) = crate::quic::varint(&frames, o + 1).unwrap();
+                        let (len, n2) = crate::quic::varint(&frames, o + 1 + n1).unwrap();
+                        out_of_order |= off < last_off;
+                        last_off = off;
+                        o += 1 + n1 + n2 + len as usize;
+                    }
+                    t => panic!("frame type {t:#x}"),
+                }
+            }
+        }
+        assert!(c.complete(), "the whole hello is there");
+        let hello = c.prefix();
+        let n = 4 + (((hello[1] as usize) << 16) | ((hello[2] as usize) << 8) | hello[3] as usize);
+        Flow { hello: hello[..n].to_vec(), pings, out_of_order, host: c.host().expect("a name") }
+    }
+
     #[test]
     fn a_masked_quic_initial_decrypts_with_the_engines_own_reader_and_names_a_pool_host() {
-        use crate::quic_sni::{Crypto, decrypt_initial, host};
         let m = mask("ya.ru,vk.com,gosuslugi.ru");
         let mut r = 21;
         let mut sizes = HashSet::new();
         let mut dcids = HashSet::new();
         for _ in 0..120 {
-            let d = quic_fake(&m, &mut r);
-            sizes.insert(d.len());
-            assert!(crate::quic::is_quic_initial(&d), "recognised as a QUIC Initial");
-            let h = host(&d).expect("the engine reads a name out of it");
-            assert!(m.hosts.contains(&h), "{h}");
-            let frames = decrypt_initial(&d).expect("decrypts");
-            let mut c = Crypto::default();
-            assert!(c.feed(&frames) && c.complete());
-            assert_eq!(c.host().as_deref(), Some(h.as_str()));
+            let ds = quic_fakes(&m, &mut r);
+            for d in &ds {
+                sizes.insert(d.len());
+            }
+            let f = read_flow(&ds);
+            assert!(m.hosts.contains(&f.host), "{}", f.host);
             // the CRYPTO payload is a well-formed ClientHello for QUIC: no session id, h3, parameters
-            assert_eq!(frames[0], 6);
-            assert_eq!(frames[1], 0, "CRYPTO offset 0");
-            let n = (((frames[2] & 0x3f) as usize) << 8) | frames[3] as usize;
-            let p = parse_hs(&frames[4..4 + n]);
+            let p = parse_hs(&f.hello);
             assert!(p.sid.is_empty());
             assert!(p.exts.iter().any(|e| e.0 == 0x0039) && p.exts.iter().any(|e| e.0 == 0x0010 && e.1 == [0, 3, 2, b'h', b'3']));
-            assert!(p.ciphers.iter().filter(|c| !is_grease(**c)).count() == 3);
-            dcids.insert(d[6..14].to_vec());
+            dcids.insert(ds[0][6..14].to_vec());
         }
         assert!(sizes.iter().all(|s| *s == 1250 || *s == 1357), "{sizes:?}");
         assert!(dcids.len() > 100, "a new connection id every time");
+    }
+
+    #[test]
+    fn a_chrome_quic_fake_is_laid_out_like_chromium_158s_initials() {
+        let m = mask("chrome,ya.ru,vk.com,gosuslugi.ru");
+        let mut r = 33;
+        let (mut shuffled, mut with_ping, mut layouts) = (0, 0, HashSet::new());
+        for _ in 0..200 {
+            let ds = quic_fakes(&m, &mut r);
+            assert_eq!(ds.len(), 1, "one datagram without `pq`");
+            assert_eq!(ds[0].len(), 1250);
+            assert_eq!(ds[0][5], 8, "8-byte destination connection id");
+            assert_eq!(ds[0][14], 0, "empty source connection id");
+            let f = read_flow(&ds);
+            shuffled += f.out_of_order as usize;
+            with_ping += (f.pings > 0) as usize;
+            let p = parse_hs(&f.hello);
+            assert!(p.sid.is_empty());
+            assert_eq!(p.ciphers, [0x1301, 0x1302, 0x1303], "no GREASE in Chrome's HTTP/3 hello");
+            let mut types: Vec<u16> = p.exts.iter().map(|e| e.0).collect();
+            assert!(!types.iter().any(|t| is_grease(*t)));
+            layouts.insert(types.clone());
+            types.sort_unstable();
+            let mut want = CHROMIUM_158_QUIC_EXTS.to_vec();
+            want.sort_unstable();
+            assert_eq!(types, want, "extension set of Chromium 158 over QUIC");
+            let get = |t: u16| &p.exts.iter().find(|e| e.0 == t).unwrap().1;
+            assert_eq!(get(0x000a), &[0, 6, 0, 0x1d, 0, 0x17, 0, 0x18], "groups without the hybrid");
+            assert_eq!(get(0x002b), &[2, 3, 4]);
+            assert_eq!(get(0xca34), CHROME_TAI);
+            // transport parameters: the ids Chromium 158 sends, one 62-bit GREASE id, no active_connection_id_limit
+            let tp = get(0x0039);
+            let (mut o, mut ids) = (0, Vec::new());
+            while o < tp.len() {
+                let (id, n) = crate::quic::varint(tp, o).unwrap();
+                let (len, n2) = crate::quic::varint(tp, o + n).unwrap();
+                ids.push(id);
+                o += n + n2 + len as usize;
+            }
+            assert_eq!(o, tp.len());
+            let grease: Vec<u64> = ids.iter().copied().filter(|i| i % 31 == 27 && *i > 1 << 40).collect();
+            assert_eq!(grease.len(), 1, "{ids:x?}");
+            ids.retain(|i| *i < 1 << 40);
+            ids.sort_unstable();
+            assert_eq!(ids, [0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0f, 0x11, 0x20, 0x3128]);
+        }
+        assert!(shuffled > 100, "CRYPTO pieces out of order in only {shuffled} of 200 flows");
+        assert!(with_ping > 100, "PING frames in only {with_ping} of 200 flows");
+        assert!(layouts.len() > 150, "extension order repeats: {} layouts in 200", layouts.len());
+    }
+
+    #[test]
+    fn a_chrome_pq_quic_fake_is_two_datagrams_with_a_valid_looking_mlkem_key() {
+        let m = mask("chrome,ya.ru,vk.com,pq");
+        let mut r = 44;
+        for _ in 0..150 {
+            let ds = quic_fakes(&m, &mut r);
+            assert_eq!(ds.len(), 2, "like Chromium 158: the hello does not fit one datagram");
+            assert!(ds.iter().all(|d| d.len() == 1250));
+            let f = read_flow(&ds);
+            assert!((1600..1800).contains(&f.hello.len()), "hello of {} bytes (Chromium 158: 1692 and 1698)", f.hello.len());
+            let p = parse_hs(&f.hello);
+            let get = |t: u16| &p.exts.iter().find(|e| e.0 == t).unwrap().1;
+            assert_eq!(get(0x000a), &[0, 8, 0x11, 0xec, 0, 0x1d, 0, 0x17, 0, 0x18]);
+            let ks = get(0x0033);
+            assert_eq!(ks.len(), 1258, "as in Chromium 158");
+            assert_eq!(&ks[..6], &[0x04, 0xe8, 0x11, 0xec, 0x04, 0xc0]);
+            let key = &ks[6..6 + 1184];
+            for t in key[..1152].chunks(3) {
+                let (a, b) = (t[0] as u32 | ((t[1] as u32 & 0xf) << 8), (t[1] as u32 >> 4) | ((t[2] as u32) << 4));
+                assert!(a < 3329 && b < 3329, "coefficient out of range");
+            }
+        }
     }
 
     #[test]
@@ -730,5 +1076,51 @@ mod tests {
             seen.insert(s);
         }
         assert!(seen.len() > 20, "{} different requests", seen.len());
+    }
+}
+
+/// What a real Chromium 158.0.8127.107 sent, saved by `tools/verify_fakes.py --save-fixtures`
+/// (to a listener on 127.0.0.1, for `https://www.example-test.org/`). The engine has to read the
+/// browsers it protects, not only the fakes it makes.
+#[cfg(test)]
+mod chromium_fixtures {
+    use crate::quic_sni::{Crypto, decrypt_initial, host};
+    use crate::tls;
+
+    const HELLO: &[u8] = include_bytes!("data/chromium_tls_hello.bin");
+    const FLOW: &[u8] = include_bytes!("data/chromium_quic_flow.bin");
+
+    fn datagrams() -> Vec<Vec<u8>> {
+        let (mut v, mut o) = (Vec::new(), 0);
+        while o < FLOW.len() {
+            let n = u16::from_be_bytes([FLOW[o], FLOW[o + 1]]) as usize;
+            v.push(FLOW[o + 2..o + 2 + n].to_vec());
+            o += 2 + n;
+        }
+        v
+    }
+
+    #[test]
+    fn the_engine_reads_the_name_out_of_a_real_chromium_hello_with_the_post_quantum_share() {
+        assert_eq!(HELLO.len(), 1738, "record of a Chromium 158 hello with X25519MLKEM768");
+        assert!(tls::is_client_hello(HELLO));
+        let h = tls::parse(HELLO).expect("parsed");
+        assert_eq!(tls::sni(HELLO, &h), Some("www.example-test.org"));
+    }
+
+    #[test]
+    fn the_engine_reassembles_a_real_chromium_quic_hello_cut_into_random_pieces() {
+        let ds = datagrams();
+        assert_eq!(ds.len(), 2, "Chromium 158 sends the hello in two Initials");
+        let mut c = Crypto::default();
+        for (i, d) in ds.iter().enumerate() {
+            assert_eq!(d.len(), 1250);
+            assert!(crate::quic::is_quic_initial(d));
+            assert!(c.feed(&decrypt_initial(d).expect("decrypts")), "datagram {i}: PING and PADDING frames and out-of-order CRYPTO pieces are accepted");
+        }
+        assert!(c.complete());
+        assert_eq!(c.host().as_deref(), Some("www.example-test.org"));
+        // either datagram alone is only part of the hello: the engine must wait for the second
+        assert!(ds.iter().all(|d| host(d).is_none() || host(d).as_deref() == Some("www.example-test.org")));
     }
 }

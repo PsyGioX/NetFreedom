@@ -28,6 +28,7 @@ pub mod crypto;
 pub mod dash;
 pub mod dns;
 pub mod engine;
+pub mod fakecheck;
 pub mod faketls;
 pub mod health;
 pub mod hostlist;

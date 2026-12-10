@@ -6,13 +6,16 @@
 
 TLS and QUIC: first packets of a real local Chromium (or OpenSSL for the two compact ones), captured
 on 127.0.0.1, so nothing is sent to the named sites. STUN: built here (RFC 5389).
+QUIC fakes are laid out like the Initials of Chromium 158: the hello is cut into pieces of random size, the
+pieces go in random order, between them PING and PADDING frames fill the 1250-byte datagram (`chrome_initial`).
+`tools/verify_fakes.py` checks the result against the Chromium installed here.
 The X25519MLKEM768 key share is cut out of Chromium's hello: with it a hello is ~1.7 KB and needs
 two packets, and a fake should be one packet.
 
 Needs: pip install playwright cryptography; playwright install chromium; openssl.
 Usage: python3 tools/capture_fakes.py      (every run gives new random keys and ids)
 """
-import os, socket, struct, subprocess, time, zlib
+import os, random, socket, struct, subprocess, time, zlib
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 from cryptography.hazmat.primitives import hashes, hmac
@@ -174,22 +177,43 @@ def crypto_frames(d):
     return out
 
 
-def initial(dcid, hello, size):
-    """One v1 client Initial of exactly `size` bytes carrying the whole hello (RFC 9001)."""
-    key, iv, hp = initial_keys(dcid)
-    header = bytes([0xC0]) + struct.pack(">I", 1) + bytes([len(dcid)]) + dcid + b"\0\0"
-    length = size - len(header) - 2
+def venc(x):
+    """QUIC variable-length integer."""
+    return bytes([x]) if x < 0x40 else (0x4000 | x).to_bytes(2, "big") if x < 0x4000 else (0x80000000 | x).to_bytes(4, "big")
+
+
+def chrome_initial(dcid, hello, size=1250, rng=random.SystemRandom()):
+    """One v1 client Initial of exactly `size` bytes carrying the whole hello in Chrome 158's layout."""
+    pn_len = rng.choice((1, 2))
+    header = bytes([0xC0 | (pn_len - 1)]) + struct.pack(">I", 1) + bytes([len(dcid)]) + dcid + b"\0\0"
+    cap = size - len(header) - 2 - pn_len - 16                      # room for frames
+    pieces, off = [], 0
+    while off < len(hello):
+        n = min(1 + rng.randrange(1 + rng.randrange(300)), len(hello) - off)
+        pieces.append((off, n))
+        off += n
+    items = [b"\x06" + venc(o) + venc(n) + hello[o:o + n] for o, n in pieces]
+    items += [b"\x01"] * rng.randrange(6)
+    left = cap - sum(map(len, items))
+    assert left >= 0, f"hello of {len(hello)} bytes does not fit into {size}"
+    runs = min(1 + rng.randrange(5), left)
+    for k in range(runs):
+        n = left if k == runs - 1 else 1 + rng.randrange(left - (runs - k - 1))
+        items.append(bytes(n))
+        left -= n
+    rng.shuffle(items)
+    frames = b"".join(items)
+    length = pn_len + len(frames) + 16
     header += (0x4000 | length).to_bytes(2, "big")
     pn_at = len(header)
-    header += b"\x01"                                 # packet number 1, one byte
-    frames = b"\x06\x00" + (0x4000 | len(hello)).to_bytes(2, "big") + hello
-    pad = length - 1 - 16 - len(frames)
-    assert pad >= 0, f"hello of {len(hello)} bytes does not fit into {size}"
-    nonce = iv[:11] + bytes([iv[11] ^ 1])
-    out = bytearray(header + AESGCM(key).encrypt(nonce, frames + bytes(pad), header))
+    pn = 0
+    header += pn.to_bytes(pn_len, "big")
+    key, iv, hp = initial_keys(dcid)
+    out = bytearray(header + AESGCM(key).encrypt(iv, frames, header))   # packet number 0: nonce = iv
     mask = hp_mask(hp, bytes(out[pn_at + 4:pn_at + 20]))
     out[0] ^= mask[0] & 0x0F
-    out[pn_at] ^= mask[1]
+    for i in range(pn_len):
+        out[pn_at + i] ^= mask[1 + i]
     return bytes(out)
 
 
@@ -203,17 +227,24 @@ def stun(size):
 
 
 def main():
-    q = lambda host, size: initial(*chromium(host, True), size)
+    def q(host, size):
+        dcid, hello = chromium(host, True)
+        return chrome_initial(dcid, hello, size)
+
     files = {
         "tls_clienthello_www_google_com.bin": chromium("www.google.com", False),
         "tls_clienthello_www_sferum_ru.bin": chromium("www.sferum.ru", False),
         "tls_clienthello_ya_ru.bin": chromium("ya.ru", False),
         "tls_clienthello_4pda_to.bin": openssl("4pda.to"),
         "tls_clienthello_sochi_park.bin": openssl("sochipark.ru"),
-        "quic_initial_www_google_com.bin": q("www.google.com", 1200),
-        "quic_initial_rutube_ru.bin": q("rutube.ru", 1200),
-        "quic_initial_ya_ru.bin": q("ya.ru", 1200),
-        "ACTIVE_DISCORD_UDP.bin": q("vk.com", 1200),
+        "tls_clienthello_vk_com.bin": chromium("vk.com", False),
+        "tls_clienthello_gosuslugi_ru.bin": chromium("www.gosuslugi.ru", False),
+        "quic_initial_www_google_com.bin": q("www.google.com", 1250),
+        "quic_initial_rutube_ru.bin": q("rutube.ru", 1250),
+        "quic_initial_ya_ru.bin": q("ya.ru", 1250),
+        "quic_initial_vk_com.bin": q("vk.com", 1250),
+        "quic_initial_gosuslugi_ru.bin": q("www.gosuslugi.ru", 1250),
+        "ACTIVE_DISCORD_UDP.bin": q("vk.com", 1250),
         "ACTIVE_GAME_UDP.bin": q("ya.ru", 1250),
         "stun.bin": stun(100),
         "stun2.bin": stun(120),

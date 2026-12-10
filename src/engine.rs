@@ -1128,13 +1128,15 @@ impl Engine {
                 // the number of fakes and repeats stays what the rule says
                 for _ in 0..r.fakes[class as usize].len().max(1) {
                     for _ in 0..repeats {
-                        let blob = mask::quic_fake(m, &mut self.rng);
-                        build_fake(pkt, &u, id, ttl, &blob, &mut buf);
-                        let mut a = *addr;
-                        io.finalize(&mut buf, &mut a);
-                        io.send(&buf, &a);
+                        // Chrome 158 style: one fake can be several datagrams (see `mask::quic_fakes`)
+                        for blob in mask::quic_fakes(m, &mut self.rng) {
+                            build_fake(pkt, &u, id, ttl, &blob, &mut buf);
+                            let mut a = *addr;
+                            io.finalize(&mut buf, &mut a);
+                            io.send(&buf, &a);
+                            sent += 1;
+                        }
                     }
-                    sent += repeats as u64;
                     id = id.wrapping_add(1);
                 }
             } else {

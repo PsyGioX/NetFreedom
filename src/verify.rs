@@ -197,9 +197,15 @@ pub fn run(layout: &Layout) -> Result<(), String> {
         return Err("SHA256SUMS.txt is empty or not in sha256sum format.".into());
     }
     let (mut ok, mut bad) = (0, 0);
+    let regenerated = std::fs::read_to_string(layout.utils.join(crate::fakecheck::REGEN_LIST)).unwrap_or_default();
     for (hash, path) in &entries {
         let actual = sha256_file(&root.join(path)).ok();
-        match judge(path, hash, actual.as_deref()) {
+        let verdict = judge(path, hash, actual.as_deref());
+        if verdict == Verdict::Mismatch && path.strip_prefix("bin/").is_some_and(|n| regenerated.lines().any(|l| l == n)) {
+            ui::skip(&format!("{path}: rebuilt on this computer by `fakes regen` (normal)"));
+            continue;
+        }
+        match verdict {
             Verdict::Ok => ok += 1,
             Verdict::Changed => ui::skip(&format!("{path}: changed (normal for lists and user files)")),
             Verdict::Mismatch => {

@@ -188,14 +188,15 @@ mod tests {
     #[test]
     fn warp_strategies_have_the_documented_burst() {
         // QUIC fakes on UDP 443 (connect) and the fallback ports (game field)
-        assert_eq!((of("warp").connect, of("warp").game), (6 * 1200, 6 * 100));
-        assert_eq!((of("warp-esports").connect, of("warp-esports").game), (3 * 1200, 4 * 100));
-        assert_eq!((of("warp-lowburst").connect, of("warp-lowburst").game), (4 * 1200, 6 * 100));
-        assert_eq!((of("warp-min").connect, of("warp-min").game), (2 * 1200, 3 * 100));
+        // 1250 bytes: the datagram size of Chrome 158 (the .bin fakes were 1200 before 2026-12-10)
+        assert_eq!((of("warp").connect, of("warp").game), (6 * 1250, 6 * 100));
+        assert_eq!((of("warp-esports").connect, of("warp-esports").game), (3 * 1250, 4 * 100));
+        assert_eq!((of("warp-lowburst").connect, of("warp-lowburst").game), (4 * 1250, 6 * 100));
+        assert_eq!((of("warp-min").connect, of("warp-min").game), (2 * 1250, 3 * 100));
         // the heavy variant keeps the 1250-byte payload on the fallback ports (cutoff n4 = 3 packets)
         assert_eq!(of("warp-heavy").game, 10 * 1250 * 3);
         // two different fakes, 3 copies each
-        assert_eq!(of("warp-mix").connect, (1200 + 1200) * 3);
+        assert_eq!(of("warp-mix").connect, (1250 + 1250) * 3);
     }
 
     #[test]
