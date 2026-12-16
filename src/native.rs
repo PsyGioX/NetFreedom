@@ -24,7 +24,7 @@ use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -240,7 +240,8 @@ pub fn start(bin_dir: &str, plan: Plan) -> Result<(), String> {
     let latency = Latency::engage();
     let shared = Arc::new(Shared { api, handle });
     let io_shared = shared.clone();
-    let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0x9E37_79B9);
+    // not the clock: its 30 bits were the whole secret behind every decoy's "random" bytes
+    let seed = crate::rng::seed32();
     let engine = Arc::new(Mutex::new(Engine::new(plan.rules, seed).with_tcp(plan.tcp)));
     let stop = Arc::new(AtomicBool::new(false));
     let t0 = Instant::now();

@@ -21,6 +21,7 @@
 //! (profiles, capture settings, config, statistics, the native engine model, nft rule generation)
 //! is unit-tested on any OS; everything that touches the OS sits behind `cfg`.
 
+pub mod adapt;
 pub mod backend;
 pub mod capture;
 pub mod config;
@@ -45,6 +46,7 @@ pub mod paths;
 pub mod probe;
 pub mod profiles;
 mod profiles_data;
+pub mod rng;
 pub mod quic;
 pub mod quic_sni;
 pub mod run;

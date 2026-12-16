@@ -36,6 +36,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Mutex;
 
+use crate::adapt::{Adapt, Tune};
 use crate::faketls::{self, TlsMod, DEFAULT_FAKE_TLS};
 use crate::hostlist::{self, HostList};
 use crate::http;
@@ -424,6 +425,7 @@ impl Seg {
                     Some(o) => return Err(format!("unsupported option --nf-filter-l7={o}")),
                 };
                 let mut rule = self.tcp;
+                rule.fool.rand = true;
                 rule.fool.ttl = self.udp.ttl;
                 rule.fool.ttl6 = self.udp.ttl6;
                 // `syndata` acts on the SYN, where the host name is still unknown. The reference engine then cannot
@@ -907,6 +909,8 @@ pub struct Stats {
     pub reassembled: u64,
     /// QUIC datagrams held back by a `--nf-quic=drop` rule.
     pub quic_dropped: u64,
+    /// Times the adaptive layer raised the decoy level for a destination network (see `adapt`).
+    pub escalations: u64,
 }
 
 const FLOW_TTL_MS: u64 = 60_000;
@@ -988,6 +992,10 @@ pub struct Engine {
     scratch: Vec<u8>,
     rng: u32,
     pub stats: Stats,
+    /// Per-destination feedback from retransmitted hellos (see `adapt`).
+    adapt: Adapt,
+    /// `false`: every hello is treated as the rule says, whatever happened before.
+    pub adaptive: bool,
 }
 
 impl Engine {
@@ -1007,7 +1015,14 @@ impl Engine {
             scratch: Vec::with_capacity(2048),
             rng: seed | 1,
             stats: Stats::default(),
+            adapt: Adapt::new(),
+            adaptive: true,
         }
+    }
+
+    /// The highest decoy level in force for any destination network (0 = the rules as written).
+    pub fn adaptive_level(&self) -> u8 {
+        self.adapt.max_level()
     }
 
     /// Adds the TCP rules. TCP needs no per-flow state except for one case: a ClientHello that
@@ -1018,12 +1033,7 @@ impl Engine {
     }
 
     fn rand16(&mut self) -> u16 {
-        let mut x = self.rng;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.rng = x;
-        (x >> 8) as u16 | 1
+        (mask::next32(&mut self.rng) >> 8) as u16 | 1
     }
 
     fn purge(&mut self, now: u64) {
@@ -1305,7 +1315,10 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     fn tcp_plan(&mut self, idx: usize, pkt: &[u8], t: &Tcp, payload: &[u8], hello: Option<&Hello>, l7: L7, now: u64) -> (Vec<Vec<u8>>, bool, u64) {
         let spec = &self.tcp[idx];
-        let fakes: Vec<Vec<u8>> = match (spec.fake, l7) {
+        // what happened to earlier hellos towards this network decides how hard this one is treated
+        let tune = if self.adaptive { self.adapt.on_hello(&t.dst, t.v6, t.sport, t.seq, now) } else { Tune::default() };
+        self.stats.escalations = self.adapt.escalations;
+        let mut fakes: Vec<Vec<u8>> = match (spec.fake, l7) {
             (false, _) => Vec::new(),
             (true, L7::Http) => match &spec.mask {
                 Some(m) => vec![mask::http_fake(m, &mut self.rng)],
@@ -1317,10 +1330,28 @@ impl Engine {
                 None => spec.fake_tls.iter().map(|(b, m)| faketls::apply(b, m, payload, &mut self.rng)).collect(),
             },
         };
-        let ttl_fake = spec.autottl.filter(|_| !t.v6).and_then(|a| {
+        // level 1+: a rule that carries fixed blobs gets decoys built from scratch (the blobs are the
+        // same for everybody); level 2+: one more decoy of another browser draw
+        if tune.level > 0 && spec.fake && l7 == L7::Tls {
+            let pool = spec.mask.as_ref().unwrap_or_else(|| mask::decoy_pool());
+            if tune.force_mask() && spec.mask.is_none() {
+                fakes = (0..fakes.len().max(1)).map(|_| mask::tls_fake(pool, payload, &mut self.rng)).collect();
+            }
+            for _ in 0..tune.extra_fakes() {
+                fakes.push(mask::tls_fake(pool, payload, &mut self.rng));
+            }
+        }
+        let mut ttl_fake = spec.autottl.filter(|_| !t.v6).and_then(|a| {
             let (h, seen) = *self.hops.get(&[t.dst[0], t.dst[1], t.dst[2], t.dst[3]])?;
             (now.saturating_sub(seen) < IPCACHE_LIFETIME_MS).then_some(h).and_then(|h| a.eval(h))
         });
+        // only ever LOWER the lifetime: a decoy that outlives its path reaches the server
+        if tune.ttl_jitter() > 0 && !t.v6 {
+            if let Some(base) = ttl_fake.or(spec.rule.fool.ttl) {
+                let cut = mask::below(&mut self.rng, tune.ttl_jitter() as usize + 1) as u8;
+                ttl_fake = Some(base.saturating_sub(cut).max(1));
+            }
+        }
         let orig_id = if t.v6 { 0 } else { u16::from_be_bytes([pkt[4], pkt[5]]) };
         // masked: the overlap in front of a multisplit is a fake ClientHello too (a fixed one is a
         // signature, and it is as long as `seqovl` says), and hostfakesplit takes its fake host from the pool
@@ -1340,8 +1371,19 @@ impl Engine {
             }
             _ => &spec.rule,
         };
+        let tuned_rule;
+        let uses_fooling = !fakes.is_empty() || matches!(rule.split, Split::FakedSplit | Split::FakedDisorder | Split::HostFakeSplit);
+        let rule: &TcpRule = if uses_fooling && (tune.md5sig() || tune.extra_repeats() > 0) {
+            let mut r = rule.clone();
+            r.fool.md5sig |= tune.md5sig();
+            r.fake_repeats = (r.fake_repeats.max(1) + tune.extra_repeats()).min(3);
+            tuned_rule = r;
+            &tuned_rule
+        } else {
+            rule
+        };
         let (out, keep) = tcp::desync_payload(rule, &fakes, ttl_fake, pkt, t, payload, hello, orig_id);
-        let nfakes = fakes.len() as u64 * spec.rule.fake_repeats.max(1) as u64;
+        let nfakes = fakes.len() as u64 * rule.fake_repeats.max(1) as u64;
         (out, keep, nfakes)
     }
 
@@ -1837,6 +1879,74 @@ mod tests {
         let two = Plan::from_args(&s(&["--nf-filter-tcp=443", "--nf-desync=fake", "--nf-desync-fake-tls=PAT", "--nf-desync-fake-tls=FAKE", "--nf-desync-fake-tls-mod=rnd"]), &tcp_reader).unwrap();
         assert_eq!(two.tcp[0].fake_tls.len(), 2);
         assert!(!two.tcp[0].fake_tls[0].1.rnd && two.tcp[0].fake_tls[1].1.rnd);
+    }
+
+    /// The OS resends a ClientHello that got no answer. Two such copies towards one network raise the decoy level.
+    #[test]
+    fn a_network_that_keeps_retransmitting_gets_decoys_that_are_built_afresh_and_one_more() {
+        use crate::tcp::tests::mk4;
+        use crate::tls::tests::hello;
+        let plan = Plan::from_args(&tls_args(), &tcp_reader).unwrap();
+        let ch = hello(Some("www.blocked.test"));
+        let mut e = Engine::new(Vec::new(), 5).with_tcp(plan.tcp);
+        let mut io = Mock::default();
+        let a = Addr::default();
+        let hosts: Vec<&str> = mask::decoy_pool().hosts.iter().map(String::as_str).collect();
+        let fake_host = |p: &[u8]| {
+            let t = crate::tcp::parse_tcp(p).unwrap();
+            let x = &p[t.payload_off..t.end];
+            tls::parse(x).and_then(|h| tls::sni(x, &h).map(str::to_owned))
+        };
+        let md5 = |p: &[u8]| {
+            let t = crate::tcp::parse_tcp(p).unwrap();
+            p[t.ip_len + 20..t.payload_off].windows(2).any(|w| w == [19, 18])
+        };
+
+        let first = mk4(5000, 7, &ch);
+        e.handle(&first, &a, 0, &mut io);
+        assert_eq!(io.sent.len(), 5, "level 0: 2 fakes + 3 segments");
+        assert_eq!(fake_host(&io.sent[0]).as_deref(), Some("ya.ru"), "level 0 decoys carry the rule's blob");
+        let l0_fake = io.sent[0].clone();
+        e.handle(&first, &a, 1_000, &mut io);
+        e.handle(&first, &a, 3_000, &mut io);
+        assert_eq!(e.adaptive_level(), 1);
+        assert_eq!(io.sent.len(), 15);
+        let l1 = &io.sent[10..15];
+        assert!(hosts.contains(&fake_host(&l1[0]).unwrap().as_str()) && hosts.contains(&fake_host(&l1[1]).unwrap().as_str()), "level 1: decoys from the pool");
+        assert!(!md5(&l1[0]));
+        assert_ne!(l1[0].len(), l0_fake.len(), "built from scratch, not the rule's blob");
+
+        // a new connection to the same network, and two more retransmissions
+        let second = mk4(9000, 7, &ch);
+        io.sent.clear();
+        e.handle(&second, &a, 10_000, &mut io);
+        e.handle(&second, &a, 11_000, &mut io);
+        io.sent.clear();
+        e.handle(&second, &a, 13_000, &mut io);
+        assert_eq!(e.adaptive_level(), 2);
+        assert_eq!(io.sent.len(), 2 * 2 + 3, "level 2: one more decoy than the rule asks for (2 decoys x 2 repeats + 3 segments)");
+        assert!(md5(&io.sent[0]), "level 2: a second way for the decoy to die on the way");
+        assert_eq!(e.stats.escalations, 2);
+        // the real stream is untouched: the segments still join up to the hello
+        let t = crate::tcp::parse_tcp(&io.sent[3]).unwrap();
+        assert_eq!(t.seq, 9000);
+    }
+
+    #[test]
+    fn without_adaptivity_retransmissions_change_nothing() {
+        use crate::tcp::tests::mk4;
+        use crate::tls::tests::hello;
+        let plan = Plan::from_args(&tls_args(), &tcp_reader).unwrap();
+        let ch = hello(Some("www.blocked.test"));
+        let mut e = Engine::new(Vec::new(), 5).with_tcp(plan.tcp);
+        e.adaptive = false;
+        let mut io = Mock::default();
+        let p = mk4(5000, 7, &ch);
+        for at in [0, 1_000, 3_000, 7_000, 8_000] {
+            e.handle(&p, &Addr::default(), at, &mut io);
+        }
+        assert_eq!((e.adaptive_level(), e.stats.escalations), (0, 0));
+        assert_eq!(io.sent.len(), 5 * 5);
     }
 
     #[test]

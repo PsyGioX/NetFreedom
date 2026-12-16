@@ -63,7 +63,7 @@ pub struct Provider {
     pub tls_name: &'static str,
 }
 
-pub const PROVIDERS: [Provider; 3] = [
+pub const PROVIDERS: [Provider; 4] = [
     Provider {
         name: "cloudflare",
         title: "Cloudflare",
@@ -88,6 +88,14 @@ pub const PROVIDERS: [Provider; 3] = [
         doh: "https://dns.quad9.net/dns-query",
         tls_name: "dns.quad9.net",
     },
+    Provider {
+        name: "adguard",
+        title: "AdGuard DNS",
+        v4: ["94.140.14.14", "94.140.15.15"],
+        v6: ["2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"],
+        doh: "https://dns.adguard-dns.com/dns-query",
+        tls_name: "dns.adguard-dns.com",
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Provider> {
@@ -96,6 +104,7 @@ pub fn find(name: &str) -> Option<&'static Provider> {
         "cf" | "1.1.1.1" | "1.0.0.1" => "cloudflare",
         "8.8.8.8" | "8.8.4.4" | "google public dns" => "google",
         "9.9.9.9" | "149.112.112.112" => "quad9",
+        "94.140.14.14" | "94.140.15.15" | "adguard dns" => "adguard",
         other => other,
     };
     PROVIDERS.iter().find(|p| p.name == key)
@@ -116,7 +125,7 @@ impl Choice {
         match s.trim().to_ascii_lowercase().as_str() {
             "" | "off" | "none" | "system" | "default" | "0" => Ok(Self::Off),
             "auto" | "fastest" => Ok(Self::Auto),
-            other => find(other).map(Self::Fixed).ok_or_else(|| format!("unknown DNS provider \"{other}\": use cloudflare, google, quad9, auto or off")),
+            other => find(other).map(Self::Fixed).ok_or_else(|| format!("unknown DNS provider \"{other}\": use cloudflare, google, quad9, adguard, auto or off")),
         }
     }
 
@@ -184,6 +193,11 @@ pub const fn native_transport() -> Transport {
 /// A recursive `A IN` query. `name` must consist of labels of at most 63 bytes (callers pass
 /// constants).
 pub fn build_query(id: u16, name: &str) -> Vec<u8> {
+    build_query_type(id, name, 1)
+}
+
+/// Same for any record type (`16` = TXT).
+pub fn build_query_type(id: u16, name: &str, qtype: u16) -> Vec<u8> {
     let mut q = Vec::with_capacity(18 + name.len());
     q.extend_from_slice(&id.to_be_bytes());
     q.extend_from_slice(&[0x01, 0x00]); // flags: recursion desired
@@ -193,7 +207,8 @@ pub fn build_query(id: u16, name: &str) -> Vec<u8> {
         q.extend_from_slice(&label.as_bytes()[..label.len().min(63)]);
     }
     q.push(0);
-    q.extend_from_slice(&[0, 1, 0, 1]); // A, IN
+    q.extend_from_slice(&qtype.to_be_bytes());
+    q.extend_from_slice(&[0, 1]); // IN
     q
 }
 
@@ -261,6 +276,8 @@ pub struct Row {
     /// TCP connect to :443 (DoH) / :853 (DoT), ms; `None` = unreachable.
     pub doh: Option<f64>,
     pub dot: Option<f64>,
+    /// A real DoH exchange through `curl` (TLS handshake, queries, a sustained stream), when curl exists.
+    pub real: Option<DohStats>,
 }
 
 impl Row {
@@ -274,8 +291,18 @@ impl Row {
 
     /// Lower is better; `None` = the encrypted transport of this platform cannot reach the provider.
     pub fn score(&self) -> Option<f64> {
-        let t = if native_transport() == Transport::Doh { self.doh } else { self.dot }?;
-        Some(t + 2.0 * self.loss_pct())
+        self.score_for(native_transport())
+    }
+
+    pub fn score_for(&self, transport: Transport) -> Option<f64> {
+        let t = if transport == Transport::Doh { self.doh } else { self.dot }?;
+        let base = match (&self.real, transport) {
+            (Some(r), Transport::Doh) => r.cost(),
+            // curl could not complete an exchange although the port accepts connections: suspicious
+            (None, Transport::Doh) if CURL_TRIED.load(std::sync::atomic::Ordering::Relaxed) => t + 1500.0,
+            _ => t,
+        };
+        Some(base + 2.0 * self.loss_pct())
     }
 }
 
@@ -302,7 +329,17 @@ fn measure(label: String, provider: Option<&'static Provider>, addr: Ipv4Addr, c
     } else {
         (None, None)
     };
-    Row { label, provider, addr, udp, sent: count, doh, dot }
+    let real = match provider {
+        Some(p) if doh.is_some() && native_transport() == Transport::Doh && crate::web::curl_available() => {
+            CURL_TRIED.store(true, std::sync::atomic::Ordering::Relaxed);
+            doh_probe(p, &addr.to_string(), SUSTAINED_QUERIES, false).map(|mut st| {
+                st.cdn_rtt = cdn_rtt(p, &addr.to_string());
+                st
+            })
+        }
+        _ => None,
+    };
+    Row { label, provider, addr, udp, sent: count, doh, dot, real }
 }
 
 /// Measures every provider (in parallel) and, when it is a plain IPv4 address, the resolver the
@@ -323,6 +360,163 @@ pub fn bench(count: usize) -> Vec<Row> {
     })
 }
 
+// ------------------------------------------------------------------------- real DoH measurement
+
+/// Set once a provider was measured with curl: after that a provider whose port accepts connections
+/// but with which curl could not finish a DoH exchange is ranked below the ones that worked.
+static CURL_TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Queries in one measurement: one `A`, then TXT answers of about 700 bytes each. Enough of the
+/// latter to pass the 16 KB point after which Russian ISPs stop forwarding data on a TCP connection to
+/// Cloudflare-hosted addresses (the connection stays open and simply goes quiet): a DoH session is
+/// one long connection, so it dies there after about twenty busy minutes, and the stall costs seconds.
+const SUSTAINED_QUERIES: usize = 36;
+const STALL_PENALTY_MS: f64 = 4000.0;
+/// A hostname that Valve serves through a DNS-mapped CDN: where the resolver's answer points shows
+/// how close the downloads will be. Bytes per second follow the round trip to that address.
+const CDN_CANARY: &str = "steampipe.akamaized.net";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DohStats {
+    /// TLS handshake finished, ms (curl `time_appconnect`).
+    pub tls_ms: f64,
+    /// First exchange, ms: TCP + TLS + one query; what the first lookup of the day costs.
+    pub first_ms: f64,
+    /// Median of the following exchanges on the same connection, ms.
+    pub warm_ms: Option<f64>,
+    /// Exchanges that completed.
+    pub done: usize,
+    pub wanted: usize,
+    pub bytes: usize,
+    /// The stream stopped before all queries were answered.
+    pub stalled: bool,
+    /// Round trip to the address the provider returns for [`CDN_CANARY`], ms.
+    pub cdn_rtt: Option<f64>,
+}
+
+impl DohStats {
+    /// Lower is better. The first exchange counts in full (it is the visible stall), the warm one once, a
+    /// stalled stream a flat penalty, and the CDN distance at a third: it matters for speed, not for latency.
+    pub fn cost(&self) -> f64 {
+        self.first_ms + self.warm_ms.unwrap_or(0.0) + if self.stalled { STALL_PENALTY_MS } else { 0.0 } + self.cdn_rtt.map_or(0.0, |r| r / 3.0)
+    }
+}
+
+fn b64url(b: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut o = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..=c.len() {
+            o.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    o
+}
+
+#[cfg(windows)]
+const NULL_DEVICE: &str = "NUL";
+#[cfg(not(windows))]
+const NULL_DEVICE: &str = "/dev/null";
+
+/// Turns curl's `-w` lines (`code connect appconnect total size`, one per transfer) into statistics.
+pub fn parse_probe(out: &str, wanted: usize) -> Option<DohStats> {
+    let rows: Vec<(u32, f64, f64, usize)> = out
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let t = |i: usize| f.get(i).and_then(|x| x.parse::<f64>().ok());
+            Some((f.first()?.parse().ok()?, t(2)? * 1000.0, t(3)? * 1000.0, f.get(4)?.parse().ok()?))
+        })
+        .collect();
+    let ok: Vec<_> = rows.iter().take_while(|r| r.0 == 200).collect();
+    let first = ok.first()?;
+    let mut warm: Vec<f64> = ok.iter().skip(1).map(|r| r.2).collect();
+    let slow_tail = ok.len() > 3 && ok.iter().skip(3).any(|r| r.2 > 1500.0);
+    Some(DohStats {
+        tls_ms: first.1,
+        first_ms: first.2,
+        warm_ms: median(&mut warm),
+        done: ok.len(),
+        wanted,
+        bytes: ok.iter().map(|r| r.3).sum(),
+        stalled: ok.len() < wanted || slow_tail,
+        cdn_rtt: None,
+    })
+}
+
+/// One real DoH session with `p` (TLS to its host name, pinned to `ip` so that the system resolver is not
+/// involved): `n` GET queries over a single connection. `None` when curl could not complete even the first.
+/// `plain_http` exists for the tests, which talk to a local server.
+pub fn doh_probe(p: &Provider, ip: &str, n: usize, plain_http: bool) -> Option<DohStats> {
+    doh_probe_url(p.doh, p.tls_name, ip, n, plain_http)
+}
+
+fn doh_probe_url(template: &str, host: &str, ip: &str, n: usize, plain_http: bool) -> Option<DohStats> {
+    let n = n.max(1);
+    let mut cmd = crate::web::curl_command();
+    cmd.args(["-4", "-s", "--ssl-no-revoke", "--fail-early", "--connect-timeout", "3", "-m", "3", "-H", "accept: application/dns-message"]);
+    cmd.args(["-w", "%{http_code} %{time_connect} %{time_appconnect} %{time_total} %{size_download}\n"]);
+    if plain_http {
+        cmd.args(["--proto", "=http,https"]);
+    } else {
+        let port = if template.starts_with("http://") { 80 } else { 443 };
+        cmd.args(["--http2", "--resolve", &format!("{host}:{port}:{ip}")]);
+    }
+    let id0 = (crate::rng::next_u32() & 0xffff) as u16;
+    for i in 0..n {
+        let q = if i == 0 { build_query(id0, BENCH_NAME) } else { build_query_type(id0.wrapping_add(i as u16), "google.com", 16) };
+        cmd.args(["-o", NULL_DEVICE, &format!("{template}?dns={}", b64url(&q))]);
+    }
+    let out = cmd.stderr(std::process::Stdio::null()).output().ok()?;
+    parse_probe(&String::from_utf8_lossy(&out.stdout), n)
+}
+
+/// First A record of a reply (names may be compressed).
+pub fn first_a(buf: &[u8]) -> Option<Ipv4Addr> {
+    if buf.len() < 12 || buf[2] & 0x80 == 0 || buf[3] & 0x0f != 0 {
+        return None;
+    }
+    let (qd, an) = (u16::from_be_bytes([buf[4], buf[5]]), u16::from_be_bytes([buf[6], buf[7]]));
+    let skip_name = |mut o: usize| -> Option<usize> {
+        loop {
+            let l = *buf.get(o)? as usize;
+            if l == 0 {
+                return Some(o + 1);
+            }
+            if l & 0xc0 == 0xc0 {
+                return Some(o + 2);
+            }
+            o += 1 + l;
+        }
+    };
+    let mut o = 12;
+    for _ in 0..qd {
+        o = skip_name(o)? + 4;
+    }
+    for _ in 0..an {
+        o = skip_name(o)?;
+        let (t, rdlen) = (u16::from_be_bytes([*buf.get(o)?, *buf.get(o + 1)?]), u16::from_be_bytes([*buf.get(o + 8)?, *buf.get(o + 9)?]) as usize);
+        if t == 1 && rdlen == 4 {
+            let r = buf.get(o + 10..o + 14)?;
+            return Some(Ipv4Addr::new(r[0], r[1], r[2], r[3]));
+        }
+        o += 10 + rdlen;
+    }
+    None
+}
+
+/// Round trip to the address `p` hands out for the CDN canary: the resolver's idea of "near".
+fn cdn_rtt(p: &Provider, ip: &str) -> Option<f64> {
+    let q = build_query(0x4e46, CDN_CANARY);
+    let mut cmd = crate::web::curl_command();
+    cmd.args(["-4", "-s", "--ssl-no-revoke", "--http2", "-m", "3", "-H", "accept: application/dns-message", "--resolve", &format!("{}:443:{ip}", p.tls_name)]);
+    cmd.arg(format!("{}?dns={}", p.doh, b64url(&q)));
+    let out = cmd.stderr(std::process::Stdio::null()).output().ok()?;
+    let a = first_a(&out.stdout)?;
+    tcp_probe(a, 443, 2, Duration::from_millis(1500))
+}
+
 /// First IPv4 address in a line such as `Ethernet<TAB>192.168.1.1,fe80::1` that is not loopback.
 fn first_public_or_private_v4(line: &str) -> Option<Ipv4Addr> {
     line.split(|c: char| c.is_whitespace() || c == ',' || c == '#')
@@ -334,28 +528,46 @@ pub fn print_bench(rows: &[Row]) {
     let port = native_transport().port();
     println!();
     println!(
-        "  {:<34} {:>10} {:>8} {:>10} {:>10}",
+        "  {:<24} {:>8} {:>6} {:>8} {:>9} {:>9} {:>9} {:>9}",
         tr("Резолвер", "Resolver"),
         "UDP 53",
         tr("потери", "loss"),
         "TCP 443",
-        "TCP 853"
+        tr("DoH 1-й", "DoH 1st"),
+        tr("DoH далее", "DoH warm"),
+        tr("поток", "stream"),
+        "CDN"
     );
     for r in rows {
         let fmt = |v: Option<f64>| v.map(|x| format!("{} ms", crate::util::fmt_ms(x))).unwrap_or_else(|| "—".to_owned());
         let doh = if r.provider.is_some() { fmt(r.doh) } else { String::new() };
-        let dot = if r.provider.is_some() { fmt(r.dot) } else { String::new() };
-        println!("  {:<34} {:>10} {:>7.0}% {:>10} {:>10}", ui::clip(&r.label, 34), fmt(r.udp_median()), r.loss_pct(), doh, dot);
+        let (first, warm, stream, cdn) = match &r.real {
+            Some(d) => (
+                fmt(Some(d.first_ms)),
+                fmt(d.warm_ms),
+                if d.stalled { format!("{} {}/{}", tr("ОБРЫВ", "STALL"), d.done, d.wanted) } else { format!("ok {}", d.done) },
+                fmt(d.cdn_rtt),
+            ),
+            None => (String::new(), String::new(), String::new(), String::new()),
+        };
+        println!("  {:<24} {:>8} {:>5.0}% {:>8} {:>9} {:>9} {:>9} {:>9}", ui::clip(&r.label, 24), fmt(r.udp_median()), r.loss_pct(), doh, first, warm, stream, cdn);
     }
     println!();
-    match best(rows) {
+    let order = ranked(rows);
+    match order.first() {
         Some(p) => {
-            ui::ok(&format!("{}: {} (TCP {port})", tr("Самый быстрый доступный", "Fastest reachable"), p.title));
+            ui::ok(&format!("{}: {} (TCP {port})", tr("Лучший по реальному DoH-обмену", "Best by a real DoH exchange"), p.title));
+            if let Some(q) = order.iter().skip(1).find(|q| rows.iter().find(|r| r.provider.map(|x| x.name) == Some(q.name)).is_some_and(|r| r.real.as_ref().is_none_or(|d| !d.stalled))) {
+                println!("  {}: {}", tr("Вторым сервером в режиме авто пойдёт", "In auto mode the second server will be"), q.title);
+            }
             println!("  netfreedom dns set {}", p.name);
         }
         None => ui::warn(tr("Ни один провайдер не отвечает на порту шифрованного DNS: провайдер связи, вероятно, его фильтрует.", "No provider answers on the encrypted-DNS port: your ISP probably filters it.")),
     }
-    println!("{}", tr("Это замер до самих серверов: реальный DoH/DoT-запрос стоит столько же, сколько один круг до них.", "This measures the path to the servers: a real DoH/DoT query costs one round trip to them."));
+    if rows.iter().any(|r| r.real.as_ref().is_some_and(|d| d.stalled)) {
+        println!("{}", tr("ОБРЫВ: соединение замолкает после ~16 КБ ответов (так провайдер душит адреса Cloudflare): такой провайдер для DoH плох, даже если первый запрос быстрый.", "STALL: the connection goes quiet after ~16 KB of answers (how ISPs throttle Cloudflare-hosted addresses): such a provider is bad for DoH even if the first query is fast."));
+    }
+    println!("{}", tr("«DoH 1-й» = TCP+TLS+запрос (то, что видно как задержка первого подключения); CDN = круг до адреса Steam CDN, который выдал этот резолвер.", "\"DoH 1st\" = TCP+TLS+query (the delay of the first connection); CDN = round trip to the Steam CDN address this resolver returned."));
 }
 
 /// `name` resolved by the system within `limit`. The lookup runs on its own thread because the OS
@@ -625,10 +837,41 @@ fn plain_needed_msg() -> String {
     .to_owned()
 }
 
+/// The second resolver of the pair (see [`ranked`]): another PROVIDER, not another address of the same one.
+static PARTNER: Mutex<Option<&'static Provider>> = Mutex::new(None);
+
+fn set_partner(p: Option<&'static Provider>) {
+    *PARTNER.lock().unwrap_or_else(|e| e.into_inner()) = p;
+}
+
+/// The partner of `p` for the current session, if one was chosen and is not `p` itself.
+pub fn partner_of(p: &Provider) -> Option<&'static Provider> {
+    PARTNER.lock().unwrap_or_else(|e| e.into_inner()).filter(|x| x.name != p.name)
+}
+
+/// Providers from best to worst by [`Row::score`]; unreachable ones are left out.
+pub fn ranked(rows: &[Row]) -> Vec<&'static Provider> {
+    ranked_for(rows, native_transport())
+}
+
+pub fn ranked_for(rows: &[Row], transport: Transport) -> Vec<&'static Provider> {
+    let mut v: Vec<(&'static Provider, f64)> = rows.iter().filter_map(|r| Some((r.provider?, r.score_for(transport)?))).collect();
+    v.sort_by(|a, b| a.1.total_cmp(&b.1));
+    v.into_iter().map(|(p, _)| p).collect()
+}
+
 fn pick_auto() -> Result<&'static Provider, String> {
-    best(&bench(6)).ok_or_else(|| {
+    let rows = bench(6);
+    let order = ranked(&rows);
+    let best = *order.first().ok_or_else(|| {
         tr("ни один из DNS-провайдеров недоступен на порту шифрованного DNS", "none of the DNS providers is reachable on the encrypted-DNS port").to_owned()
-    })
+    })?;
+    // The system asks its first server and only after a timeout (about a second) the next one. Two
+    // addresses of the SAME provider share their fate (one block takes both), so the second server is
+    // the runner-up PROVIDER, and a stalled one is not eligible.
+    let healthy = |p: &&&'static Provider| rows.iter().find(|r| r.provider.map(|x| x.name) == Some(p.name)).is_some_and(|r| r.real.as_ref().is_none_or(|d| !d.stalled));
+    set_partner(order.iter().skip(1).find(healthy).copied());
+    Ok(best)
 }
 
 /// Undoes a backup (and forgets it). The file is kept when the undo fails, so that it can be retried.
@@ -658,7 +901,10 @@ pub fn apply(layout: &Layout, choice: Choice, strict: bool, allow_plain: bool) -
     }
 
     let provider = match choice {
-        Choice::Fixed(p) => p,
+        Choice::Fixed(p) => {
+            set_partner(None);
+            p
+        }
         Choice::Auto => pick_auto()?,
         Choice::Off => return Err(tr("DNS не меняется (выбрано «не менять»)", "DNS is left alone (set to “leave as is”)").to_owned()),
     };
@@ -858,6 +1104,19 @@ pub mod ps {
     const HEAD: &str = "$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false\n$t = [char]9\n";
     const CATCH: &str = "} catch { 'ERR' + $t + $_.Exception.Message; exit 1 }\n";
 
+    /// `p`'s and `partner`'s addresses alternately: p1, q1, p2, q2.
+    pub fn server_order(p: &Provider, partner: Option<&Provider>, v6: bool) -> Vec<String> {
+        let pick = |x: &Provider| if v6 { x.v6 } else { x.v4 };
+        let mut out = Vec::new();
+        for i in 0..2 {
+            out.push(pick(p)[i].to_owned());
+            if let Some(q) = partner {
+                out.push(pick(q)[i].to_owned());
+            }
+        }
+        out
+    }
+
     fn quoted_list(items: &[String]) -> String {
         items.iter().map(|a| format!("'{a}'")).collect::<Vec<_>>().join(",")
     }
@@ -943,6 +1202,12 @@ pub mod ps {
     /// every adapter in `entries`. IPv6 servers only on adapters that had IPv6 DNS: a resolver that
     /// the adapter cannot reach would only add timeouts.
     pub fn apply_script(entries: &[Entry], p: &Provider, strict: bool, t: Transport) -> String {
+        apply_script_with(entries, p, None, strict, t)
+    }
+
+    /// With a `partner`, the adapters get the two providers' addresses alternately (best first), and both
+    /// providers' DoH templates are registered.
+    pub fn apply_script_with(entries: &[Entry], p: &Provider, partner: Option<&Provider>, strict: bool, t: Transport) -> String {
         let mut s = format!("{HEAD}try {{\n");
         if t != Transport::Plain {
             let fb = if strict { "$false" } else { "$true" };
@@ -953,15 +1218,17 @@ pub mod ps {
     else { Add-DnsClientDohServerAddress -ServerAddress $ip -DohTemplate $tpl -AutoUpgrade $true -AllowFallbackToUdp $fb | Out-Null }
   }\n",
             );
-            for ip in p.v4.iter().chain(p.v6.iter()) {
-                s.push_str(&format!("  SetDoh '{ip}' '{}' {fb}\n", p.doh));
+            for q in std::iter::once(p).chain(partner) {
+                for ip in q.v4.iter().chain(q.v6.iter()) {
+                    s.push_str(&format!("  SetDoh '{ip}' '{}' {fb}\n", q.doh));
+                }
             }
         }
         for e in entries {
             if let Entry::Adapter { index, v6_active, .. } = e {
-                let mut list: Vec<String> = p.v4.iter().map(|a| (*a).to_owned()).collect();
+                let mut list = server_order(p, partner, false);
                 if *v6_active {
-                    list.extend(p.v6.iter().map(|a| (*a).to_owned()));
+                    list.extend(server_order(p, partner, true));
                 }
                 s.push_str(&format!("  Set-DnsClientServerAddress -InterfaceIndex {index} -ServerAddresses @({})\n", quoted_list(&list)));
             }
@@ -1052,11 +1319,27 @@ pub mod resolved {
 
     /// `address#server.name` for every address of the provider (IPv6 only when `v6`).
     pub fn dns_args(p: &Provider, v6: bool) -> Vec<String> {
-        let mut a: Vec<&str> = p.v4.to_vec();
-        if v6 {
-            a.extend(p.v6);
+        dns_args_with(p, None, v6)
+    }
+
+    /// With a partner provider the two alternate (best first), each address with its own certificate name.
+    pub fn dns_args_with(p: &Provider, partner: Option<&Provider>, v6: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        for i in 0..2 {
+            out.push(format!("{}#{}", p.v4[i], p.tls_name));
+            if let Some(q) = partner {
+                out.push(format!("{}#{}", q.v4[i], q.tls_name));
+            }
         }
-        a.into_iter().map(|x| format!("{x}#{}", p.tls_name)).collect()
+        if v6 {
+            for i in 0..2 {
+                out.push(format!("{}#{}", p.v6[i], p.tls_name));
+                if let Some(q) = partner {
+                    out.push(format!("{}#{}", q.v6[i], q.tls_name));
+                }
+            }
+        }
+        out
     }
 
     /// The link's own domains plus `~.` (route every name to this link), once.
@@ -1106,7 +1389,7 @@ mod os {
     }
 
     pub fn apply(entries: &[Entry], p: &Provider, strict: bool, t: Transport) -> Result<(), String> {
-        let out = run(&ps::apply_script(entries, p, strict, t))?;
+        let out = run(&ps::apply_script_with(entries, p, super::partner_of(p), strict, t))?;
         if out.lines().any(|l| l.trim() == "OK") { Ok(()) } else { Err("PowerShell did not confirm the change".into()) }
     }
 
@@ -1189,7 +1472,7 @@ mod os {
     pub fn apply(entries: &[Entry], p: &Provider, strict: bool, _t: Transport) -> Result<(), String> {
         for e in entries {
             let Entry::Link { name, dns, domains, .. } = e else { continue };
-            let servers = resolved::dns_args(p, resolved::has_global_v6(dns));
+            let servers = resolved::dns_args_with(p, super::partner_of(p), resolved::has_global_v6(dns));
             let mut a: Vec<&str> = vec!["dns", name];
             a.extend(servers.iter().map(String::as_str));
             rc(&a)?;
@@ -1377,7 +1660,7 @@ mod tests {
     use super::*;
 
     fn row(label: &str, p: Option<&'static Provider>, udp: &[f64], sent: usize, doh: Option<f64>, dot: Option<f64>) -> Row {
-        Row { label: label.into(), provider: p, addr: Ipv4Addr::new(1, 1, 1, 1), udp: udp.to_vec(), sent, doh, dot }
+        Row { label: label.into(), provider: p, addr: Ipv4Addr::new(1, 1, 1, 1), udp: udp.to_vec(), sent, doh, dot, real: None }
     }
 
     #[test]
@@ -1407,6 +1690,164 @@ mod tests {
         }
         assert!(Choice::parse("dns.example").unwrap_err().contains("cloudflare, google, quad9"));
         assert_eq!(Choice::Off.key(), "");
+    }
+
+    #[test]
+    fn base64url_matches_rfc_4648() {
+        assert_eq!(b64url(b""), "");
+        assert_eq!(b64url(b"f"), "Zg");
+        assert_eq!(b64url(b"fo"), "Zm8");
+        assert_eq!(b64url(b"foo"), "Zm9v");
+        assert_eq!(b64url(&[0xfb, 0xff, 0xfe]), "-__-");
+        // the RFC 8484 example query for www.example.com
+        let q = [0u8, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0, 1, 0, 1];
+        assert_eq!(b64url(&q), "AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB");
+    }
+
+    #[test]
+    fn txt_queries_carry_their_type() {
+        let q = build_query_type(7, "google.com", 16);
+        assert_eq!(&q[q.len() - 4..], &[0, 16, 0, 1]);
+        assert_eq!(build_query(7, "google.com")[..q.len() - 4], q[..q.len() - 4]);
+    }
+
+    #[test]
+    fn the_first_a_record_is_found_behind_compressed_names_and_other_records() {
+        let mut r = vec![0x4e, 0x46, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0];
+        r.extend_from_slice(b"\x03www\x07example\x03com\x00\x00\x01\x00\x01");
+        // CNAME (compressed owner) then A
+        r.extend_from_slice(&[0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 2, 0xc0, 12]);
+        r.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 93, 184, 216, 34]);
+        assert_eq!(first_a(&r), Some(Ipv4Addr::new(93, 184, 216, 34)));
+        r[3] = 0x83; // NXDOMAIN
+        assert_eq!(first_a(&r), None);
+        assert_eq!(first_a(&[1, 2, 3]), None);
+        assert_eq!(first_a(&[0x4e, 0x46, 0x81, 0x80, 0, 1, 0, 9, 0, 0, 0, 0, 0xff]), None, "truncated input never panics");
+    }
+
+    #[test]
+    fn curl_output_becomes_statistics_and_a_stream_that_stops_is_a_stall() {
+        let ok = |t: f64| format!("200 0.020 0.060 {t} 700\n");
+        let mut out = String::from("200 0.020 0.095 0.130 120\n");
+        for _ in 0..9 {
+            out.push_str(&ok(0.045));
+        }
+        let st = parse_probe(&out, 10).unwrap();
+        assert!((st.first_ms - 130.0).abs() < 1e-6 && (st.tls_ms - 95.0).abs() < 1e-6);
+        assert_eq!((st.done, st.stalled, st.bytes), (10, false, 120 + 9 * 700));
+        assert!((st.warm_ms.unwrap() - 45.0).abs() < 1e-6);
+        assert!((st.cost() - 175.0).abs() < 1e-6);
+
+        // curl gave up after the 12th of 36 transfers (--fail-early): the line of the failed one has code 000
+        let mut cut = String::from("200 0.020 0.095 0.130 120\n");
+        for _ in 0..11 {
+            cut.push_str(&ok(0.045));
+        }
+        cut.push_str("000 0 0 3.001 0\n");
+        let st = parse_probe(&cut, 36).unwrap();
+        assert!(st.stalled && st.done == 12);
+        assert!(st.cost() > STALL_PENALTY_MS);
+        // a connection that works but where one late answer took two seconds is a stall as well
+        let mut slow = out.clone();
+        slow.push_str("200 0.020 0.060 2.100 700\n");
+        assert!(parse_probe(&slow, 11).unwrap().stalled);
+        // nothing completed: no statistics at all
+        assert!(parse_probe("000 0 0 3.0 0\n", 5).is_none());
+        assert!(parse_probe("", 5).is_none());
+        assert!(parse_probe("garbage\n", 5).is_none());
+    }
+
+    #[test]
+    fn a_stalled_provider_ranks_below_a_slower_healthy_one_and_is_no_partner() {
+        let mk = |name: &str, first: f64, stalled: bool| {
+            let mut r = row(name, find(name), &[10.0], 3, Some(30.0), Some(30.0));
+            r.real = Some(DohStats { tls_ms: first / 2.0, first_ms: first, warm_ms: Some(40.0), done: if stalled { 14 } else { 36 }, wanted: 36, bytes: 0, stalled, cdn_rtt: None });
+            r
+        };
+        let rows = [mk("cloudflare", 120.0, true), mk("google", 300.0, false), mk("quad9", 500.0, false), mk("adguard", 250.0, false)];
+        let order: Vec<&str> = ranked_for(&rows, Transport::Doh).iter().map(|p| p.name).collect();
+        assert_eq!(order, ["adguard", "google", "quad9", "cloudflare"]);
+    }
+
+    #[test]
+    fn a_resolver_that_hands_out_a_near_cdn_address_wins_a_close_race() {
+        let mk = |name: &str, cdn: f64| {
+            let mut r = row(name, find(name), &[10.0], 3, Some(30.0), Some(30.0));
+            r.real = Some(DohStats { tls_ms: 50.0, first_ms: 100.0, warm_ms: Some(40.0), done: 36, wanted: 36, bytes: 0, stalled: false, cdn_rtt: Some(cdn) });
+            r
+        };
+        let rows = [mk("google", 160.0), mk("quad9", 25.0)];
+        assert_eq!(ranked_for(&rows, Transport::Doh).first().map(|p| p.name), Some("quad9"));
+    }
+
+    #[test]
+    fn two_providers_alternate_on_the_adapter_so_that_one_block_does_not_take_both() {
+        let (cf, g) = (&PROVIDERS[0], &PROVIDERS[1]);
+        assert_eq!(ps::server_order(g, Some(cf), false), ["8.8.8.8", "1.1.1.1", "8.8.4.4", "1.0.0.1"]);
+        assert_eq!(ps::server_order(g, None, false), ["8.8.8.8", "8.8.4.4"]);
+        let entries = vec![Entry::Adapter { index: 7, name: "Ethernet".into(), v4: vec![], v6: vec![], v6_active: false }];
+        let sc = ps::apply_script_with(&entries, g, Some(cf), false, Transport::Doh);
+        assert!(sc.contains("@('8.8.8.8','1.1.1.1','8.8.4.4','1.0.0.1')"), "{sc}");
+        for p in [cf, g] {
+            for ip in p.v4.iter().chain(p.v6.iter()) {
+                assert!(sc.contains(&format!("SetDoh '{ip}' '{}'", p.doh)), "{ip}");
+            }
+        }
+        assert_eq!(ps::apply_script(&entries, g, false, Transport::Doh), ps::apply_script_with(&entries, g, None, false, Transport::Doh));
+        let a = resolved::dns_args_with(g, Some(cf), false);
+        assert_eq!(a, ["8.8.8.8#dns.google", "1.1.1.1#cloudflare-dns.com", "8.8.4.4#dns.google", "1.0.0.1#cloudflare-dns.com"]);
+        assert!(resolved::dns_args_with(g, Some(cf), true).iter().all(|x| is_dns_token(x)));
+    }
+
+    /// A DoH-shaped HTTP server: keep-alive, 700-byte answers, and after `serve` answers it goes quiet.
+    fn mock_doh(serve: usize) -> u16 {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut c = c;
+                    let (mut buf, mut n, mut tmp) = (Vec::new(), 0, [0u8; 2048]);
+                    loop {
+                        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match c.read(&mut tmp) {
+                                Ok(0) | Err(_) => return,
+                                Ok(k) => buf.extend_from_slice(&tmp[..k]),
+                            }
+                        }
+                        let end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                        buf.drain(..end);
+                        if n >= serve {
+                            std::thread::sleep(Duration::from_secs(6));
+                            return;
+                        }
+                        n += 1;
+                        let body = vec![0u8; 700];
+                        let _ = c.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/dns-message\r\ncontent-length: {}\r\n\r\n", body.len()).as_bytes());
+                        let _ = c.write_all(&body);
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_real_exchange_with_a_local_server_is_measured_and_a_silent_one_is_a_stall() {
+        if !crate::web::curl_available() {
+            return;
+        }
+        let healthy = doh_probe_url(&format!("http://127.0.0.1:{}/dns-query", mock_doh(1000)), "localhost", "127.0.0.1", 12, true).expect("healthy server");
+        assert!(!healthy.stalled && healthy.done == 12 && healthy.bytes == 12 * 700, "{healthy:?}");
+        let stuck = doh_probe_url(&format!("http://127.0.0.1:{}/dns-query", mock_doh(5)), "localhost", "127.0.0.1", 12, true).expect("first answers arrive");
+        assert!(stuck.stalled && stuck.done == 5, "{stuck:?}");
+        assert!(stuck.cost() > healthy.cost() + 3000.0);
+        // nothing listens: no statistics, and no hang
+        let t0 = Instant::now();
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert!(doh_probe_url(&format!("http://127.0.0.1:{dead}/dns-query"), "localhost", "127.0.0.1", 12, true).is_none());
+        assert!(t0.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

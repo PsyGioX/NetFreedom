@@ -659,23 +659,25 @@ fn dns_menu(layout: &Layout) {
     for (i, p) in dns::PROVIDERS.iter().enumerate() {
         println!("  {}. {}  ({})", i + 1, p.title, p.v4[0]);
     }
-    println!("  4. {}", ui::tr("Авто: самый быстрый на вашем соединении", "Auto: the fastest on your connection"));
-    println!("  5. {}", ui::tr("Не менять DNS системы", "Leave the system's DNS alone"));
-    println!("  6. {}", ui::tr("Замерить провайдеров", "Measure the providers"));
-    println!("  7. {}: {}", ui::tr("Строгий режим (без обычного DNS при сбое)", "Strict mode (no plain-DNS fallback)"), if cfg.dns_strict { "ON" } else { "off" });
+    let n = dns::PROVIDERS.len();
+    println!("  {}. {}", n + 1, ui::tr("Авто: самый быстрый на вашем соединении", "Auto: the fastest on your connection"));
+    println!("  {}. {}", n + 2, ui::tr("Не менять DNS системы", "Leave the system's DNS alone"));
+    println!("  {}. {}", n + 3, ui::tr("Замерить провайдеров", "Measure the providers"));
+    println!("  {}. {}: {}", n + 4, ui::tr("Строгий режим (без обычного DNS при сбое)", "Strict mode (no plain-DNS fallback)"), if cfg.dns_strict { "ON" } else { "off" });
     println!("  0. {}\n", ui::tr("Назад", "Back"));
-    let pick = match ui::choice(ui::tr("Выбор: ", "Select: "), "12345670") {
-        '1' => dns::Choice::Fixed(&dns::PROVIDERS[0]),
-        '2' => dns::Choice::Fixed(&dns::PROVIDERS[1]),
-        '3' => dns::Choice::Fixed(&dns::PROVIDERS[2]),
-        '4' => dns::Choice::Auto,
-        '5' => dns::Choice::Off,
-        '6' => {
-            println!("{}", ui::tr("Измеряю (около 5 с)…", "Measuring (about 5 s)..."));
+    let keys: String = (1..=n + 4).map(|i| char::from_digit(i as u32, 10).unwrap_or('0')).chain(std::iter::once('0')).collect();
+    let k = ui::choice(ui::tr("Выбор: ", "Select: "), &keys);
+    let idx = k.to_digit(10).map_or(0, |d| d as usize);
+    let pick = match idx {
+        i if (1..=n).contains(&i) => dns::Choice::Fixed(&dns::PROVIDERS[i - 1]),
+        i if i == n + 1 => dns::Choice::Auto,
+        i if i == n + 2 => dns::Choice::Off,
+        i if i == n + 3 => {
+            println!("{}", ui::tr("Измеряю реальный DoH-обмен (около 8 с)…", "Measuring a real DoH exchange (about 8 s)..."));
             dns::print_bench(&dns::bench(10));
             return;
         }
-        '7' => {
+        i if i == n + 4 => {
             save_cfg(layout, |c| c.dns_strict = !cfg.dns_strict);
             ui::ok(ui::tr("Режим изменён; применится при следующем запуске или смене провайдера.", "Mode changed; it applies at the next start or provider change."));
             return;

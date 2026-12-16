@@ -45,13 +45,29 @@
 use crate::crypto::{Aes128, aes128_gcm_encrypt};
 use crate::quic_sni::initial_keys;
 
-/// xorshift32, the generator the rest of the engine uses.
+/// The engine's per-packet generator: xorshift32 for cheap, cache-friendly state that the unit tests
+/// can seed, whitened in production with the operating-system-seeded ChaCha20 of [`crate::rng`].
+/// A bare xorshift32 behind a clock seed is a fingerprint (see the notes in `rng.rs`): the XOR with an
+/// independent secret stream makes every output uniform and unpredictable, whatever the seed was.
 pub fn next32(r: &mut u32) -> u32 {
     let mut x = *r | 1;
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
     *r = x;
+    whiten(x)
+}
+
+#[cfg(not(test))]
+#[inline]
+fn whiten(x: u32) -> u32 {
+    x ^ crate::rng::next_u32()
+}
+
+/// Unit tests need reproducible fakes; the secure path is tested in `rng.rs` and by `whitening_*` below.
+#[cfg(test)]
+#[inline]
+fn whiten(x: u32) -> u32 {
     x
 }
 
@@ -65,7 +81,7 @@ fn fill(r: &mut u32, out: &mut [u8]) {
     }
 }
 
-fn random_bytes(r: &mut u32, n: usize) -> Vec<u8> {
+pub(crate) fn random_bytes(r: &mut u32, n: usize) -> Vec<u8> {
     let mut v = vec![0u8; n];
     fill(r, &mut v);
     v
@@ -160,7 +176,7 @@ fn list16(items: &[u16]) -> Vec<u8> {
 }
 
 /// RFC 8701 GREASE value: 0x0A0A, 0x1A1A, ... 0xFAFA.
-fn grease(r: &mut u32) -> u16 {
+pub(crate) fn grease(r: &mut u32) -> u16 {
     below(r, 16) as u16 * 0x1010 + 0x0A0A
 }
 
@@ -184,7 +200,7 @@ fn ech_grease(r: &mut u32, payload_len: usize) -> Vec<u8> {
     ext(0xfe0d, &b)
 }
 
-fn x25519_share(r: &mut u32) -> Vec<u8> {
+pub(crate) fn x25519_share(r: &mut u32) -> Vec<u8> {
     let mut v = vec![0x00, 0x1d, 0x00, 0x20];
     v.extend(random_bytes(r, 32));
     v
@@ -291,7 +307,7 @@ fn quic_params(b: Browser, scid: &[u8], r: &mut u32) -> Vec<u8> {
 }
 
 /// Fisher-Yates.
-fn shuffle<T>(v: &mut [T], r: &mut u32) {
+pub(crate) fn shuffle<T>(v: &mut [T], r: &mut u32) {
     for i in (1..v.len()).rev() {
         v.swap(i, below(r, i + 1));
     }
@@ -303,7 +319,7 @@ pub const X25519_MLKEM768: u16 = 0x11ec;
 /// An ML-KEM-768 encapsulation key look-alike: 3 x 256 coefficients below q = 3329, packed 12 bits
 /// each (1152 bytes), then a 32-byte seed. A receiver that runs the FIPS 203 modulus check on it
 /// (a filter could) finds every coefficient in range, like in a real key.
-fn mlkem768_key(r: &mut u32) -> Vec<u8> {
+pub(crate) fn mlkem768_key(r: &mut u32) -> Vec<u8> {
     let mut k = Vec::with_capacity(1184);
     for _ in 0..384 {
         let a = (next32(r) >> 8) % 3329;
@@ -381,7 +397,14 @@ pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, ech: bool,
             (vec![0x1301, 0x1302, 0x1303], mid.concat())
         }
         Browser::Chrome => {
-            let (g_cs, g_grp, g_ver, g_ks) = (grease(r), grease(r), grease(r), grease(r));
+            // BoringSSL draws one GREASE value per role, independently (checked against the real
+            // Chromium capture in `src/data/chromium_tls_hello.bin`): cipher, group, signature
+            // algorithm, version, two extensions. The key share reuses the GROUP value, so the group
+            // list and the key share must agree, while the signature algorithm one must not copy the
+            // cipher one. (This builder used to get both of those wrong: 15 hellos in 16 differed from
+            // Chrome in a way a two-line filter could test.)
+            let (g_cs, g_grp, g_sig, g_ver) = (grease(r), grease(r), grease(r), grease(r));
+            let g_ks = g_grp;
             let g1 = grease(r);
             let mut g2 = grease(r);
             if g2 == g1 {
@@ -393,7 +416,7 @@ pub fn client_hello(b: Browser, host: &str, quic_scid: Option<&[u8]>, ech: bool,
             keyshare.extend_from_slice(&g_ks.to_be_bytes());
             keyshare.extend_from_slice(&[0, 1, 0]);
             keyshare.extend(x25519_share(r));
-            let sigalgs = list16(&[g_cs, 0x0904, 0x0905, 0x0906, 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601]);
+            let sigalgs = list16(&[g_sig, 0x0904, 0x0905, 0x0906, 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601]);
             let mut mid: Vec<Vec<u8>> = vec![
                 server_name(host),
                 ext(0x000a, &list16(&[g_grp, 0x001d, 0x0017, 0x0018])),
@@ -637,6 +660,17 @@ pub fn quic_fake(m: &Mask, r: &mut u32) -> Vec<u8> {
     quic_fakes(m, r).swap_remove(0)
 }
 
+/// Names that decoys built by the adaptive layer (a rule without `--nf-mask`) may carry: large,
+/// unblocked sites that say nothing about the user or the site really being opened. Wide on purpose:
+/// a pool of five names repeated thousands of times is a pattern of its own.
+const DECOY_POOL: &str = "ya.ru,yandex.ru,vk.com,ok.ru,mail.ru,dzen.ru,rutube.ru,gosuslugi.ru,ozon.ru,wildberries.ru,avito.ru,sberbank.ru,2gis.ru,kinopoisk.ru,hh.ru,mos.ru,www.google.com,www.microsoft.com,www.apple.com,www.bing.com,www.wikipedia.org,www.amazon.com,www.youtube.com,www.linkedin.com";
+
+/// The built-in decoy mask (mixed browsers, [`DECOY_POOL`]).
+pub fn decoy_pool() -> &'static Mask {
+    static M: std::sync::OnceLock<Mask> = std::sync::OnceLock::new();
+    M.get_or_init(|| Mask::parse(DECOY_POOL).expect("the built-in pool is valid"))
+}
+
 /// Names the default HTTP fake (a rule without `--nf-mask`) draws from: large public sites, so that
 /// the decoy says nothing about the user or about the site really being opened.
 const DEFAULT_HTTP_HOSTS: &str = "ya.ru,vk.com,mail.ru,www.google.com,www.microsoft.com";
@@ -840,6 +874,31 @@ mod tests {
             assert_eq!(p.exts.iter().find(|e| e.0 == 0x0033).unwrap().1.len(), 2 + 36 + 69, "x25519 + secp256r1 shares");
             assert!(!p.exts.iter().any(|e| e.0 == 0xfe0d), "no ECH unless asked for");
         }
+    }
+
+    #[test]
+    fn grease_roles_are_drawn_like_boringssl_does_it() {
+        let m = mask("chrome,ya.ru");
+        let mut r = 1;
+        let (mut sig_is_cipher, mut ext_same) = (0, 0);
+        for _ in 0..400 {
+            let rec = tls_fake(&m, &[], &mut r);
+            let p = parse_hs(&rec[5..]);
+            let get = |t: u16| &p.exts.iter().find(|e| e.0 == t).unwrap().1;
+            let u = |b: &[u8]| u16::from_be_bytes([b[0], b[1]]);
+            assert_eq!(u(&get(0x000a)[2..]), u(&get(0x0033)[2..]), "the key share carries the group list's GREASE value");
+            sig_is_cipher += usize::from(u(&get(0x000d)[2..]) == p.ciphers[0]);
+            let t: Vec<u16> = p.exts.iter().map(|e| e.0).collect();
+            ext_same += usize::from(t[0] == *t.last().unwrap());
+        }
+        assert!(sig_is_cipher < 60, "{sig_is_cipher} of 400: independent draws agree about 1 time in 16");
+        assert_eq!(ext_same, 0);
+    }
+
+    #[test]
+    fn the_builtin_decoy_pool_is_wide_and_valid() {
+        let p = decoy_pool();
+        assert!(p.hosts.len() >= 20 && p.browser.is_none() && !p.ech);
     }
 
     #[test]
@@ -1106,6 +1165,37 @@ mod chromium_fixtures {
         assert!(tls::is_client_hello(HELLO));
         let h = tls::parse(HELLO).expect("parsed");
         assert_eq!(tls::sni(HELLO, &h), Some("www.example-test.org"));
+    }
+
+    #[test]
+    fn the_real_chromium_hello_draws_its_grease_the_way_the_generators_assume() {
+        let p = &HELLO[5..];
+        let sl = p[38] as usize;
+        let mut o = 39 + sl;
+        let cl = u16::from_be_bytes([p[o], p[o + 1]]) as usize;
+        let cipher = u16::from_be_bytes([p[o + 2], p[o + 3]]);
+        o += 2 + cl + 2;
+        let el = u16::from_be_bytes([p[o], p[o + 1]]) as usize;
+        o += 2;
+        let (mut group, mut ks, mut sig, mut exts) = (0, 0, 0, Vec::new());
+        let end = o + el;
+        while o < end {
+            let (t, l) = (u16::from_be_bytes([p[o], p[o + 1]]), u16::from_be_bytes([p[o + 2], p[o + 3]]) as usize);
+            let d = &p[o + 4..o + 4 + l];
+            match t {
+                0x000a => group = u16::from_be_bytes([d[2], d[3]]),
+                0x0033 => ks = u16::from_be_bytes([d[2], d[3]]),
+                0x000d => sig = u16::from_be_bytes([d[2], d[3]]),
+                _ => {}
+            }
+            exts.push(t);
+            o += 4 + l;
+        }
+        let g = |v: u16| v & 0x0f0f == 0x0a0a && v >> 8 == v & 0xff;
+        assert!(g(cipher) && g(group) && g(sig) && g(exts[0]) && g(*exts.last().unwrap()));
+        assert_eq!(group, ks, "BoringSSL: one GREASE value for the group list and the key share");
+        assert_ne!(sig, cipher, "...and a separate draw for the signature algorithms");
+        assert_ne!(exts[0], *exts.last().unwrap());
     }
 
     #[test]

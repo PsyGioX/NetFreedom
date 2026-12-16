@@ -1,5 +1,6 @@
 ^dns.google
 ^dns.quad9.net
+^dns.adguard-dns.com
 ^dns.nextdns.io
 ^doh.opendns.com
 ^doh.cleanbrowsing.org

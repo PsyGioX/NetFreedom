@@ -123,6 +123,12 @@ pub struct Fool {
     pub ttl6: Option<u8>,
     /// `--nf-desync-badseq-increment`; `None` means the reference engine's default.
     pub badseq_inc: Option<i32>,
+    /// Draw the things that are constants in the reference engine (the timestamp step, the sequence
+    /// steps, the MD5 digest) from the system random generator, per packet. A fixed step is a number a
+    /// filter can look for; a digest computed from visible header fields is a proof of origin (the old
+    /// one was an xorshift of the sequence number and the IP ID: anyone could recompute it). Off in
+    /// the unit tests, which compare exact values; on for every rule the engine builds.
+    pub rand: bool,
 }
 
 fn options(orig: &[u8], f: Fool, salt: u32) -> Vec<u8> {
@@ -141,7 +147,9 @@ fn options(orig: &[u8], f: Fool, salt: u32) -> Vec<u8> {
                     break;
                 }
                 if k == 8 && l == 10 && f.ts {
-                    let v = u32::from_be_bytes([o[i + 2], o[i + 3], o[i + 4], o[i + 5]]).wrapping_add(TS_INC as u32);
+                    // any step back makes PAWS reject the segment; the size is free to vary
+                    let step = if f.rand { (300_000 + crate::rng::below(2_000_000)).wrapping_neg() as u32 } else { TS_INC as u32 };
+                    let v = u32::from_be_bytes([o[i + 2], o[i + 3], o[i + 4], o[i + 5]]).wrapping_add(step);
                     o[i + 2..i + 6].copy_from_slice(&v.to_be_bytes());
                 }
                 i += l;
@@ -153,12 +161,18 @@ fn options(orig: &[u8], f: Fool, salt: u32) -> Vec<u8> {
         o.truncate(real_end);
         if o.len() + 18 <= 40 {
             o.extend_from_slice(&[19, 18]);
-            let mut x = salt | 1;
-            for _ in 0..16 {
-                x ^= x << 13;
-                x ^= x >> 17;
-                x ^= x << 5;
-                o.push(x as u8);
+            if f.rand {
+                let mut digest = [0u8; 16];
+                crate::rng::fill(&mut digest);
+                o.extend_from_slice(&digest);
+            } else {
+                let mut x = salt | 1;
+                for _ in 0..16 {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    o.push(x as u8);
+                }
             }
         }
     }
@@ -201,9 +215,15 @@ pub fn build(orig: &[u8], t: &Tcp, seq: u32, payload: &[u8], f: Fool, ip_id: u16
     let ip_len = out.len();
     let (mut s, mut a) = (seq, t.ack);
     if f.badseq {
-        s = s.wrapping_add(f.badseq_inc.unwrap_or(BADSEQ_INC) as u32);
+        let inc = match (f.badseq_inc, f.rand) {
+            (Some(v), _) => v,
+            (None, true) => -((5_000 + crate::rng::below(60_000)) as i32),
+            (None, false) => BADSEQ_INC,
+        };
+        s = s.wrapping_add(inc as u32);
         if t.flags & ACK != 0 {
-            a = a.wrapping_add(BADSEQ_ACK_INC as u32);
+            let ack_inc = if f.rand { -((30_000 + crate::rng::below(200_000)) as i32) } else { BADSEQ_ACK_INC };
+            a = a.wrapping_add(ack_inc as u32);
         }
     }
     out.extend_from_slice(&t.sport.to_be_bytes());
@@ -428,7 +448,9 @@ pub fn desync_payload(rule: &TcpRule, fakes: &[Vec<u8>], ttl_fake: Option<u8>, o
             if let Some((o, hn)) = hello.and_then(|h| h.host) {
                 let (host, end) = (o, o + hn);
                 if host > 0 && end < n && hn > 0 {
-                    let fake_host = fake_host(rule.hfs_host.as_deref(), hn, &mut (t.seq ^ 0x9E37_79B9 | 1));
+                    // the seed must not be a function of fields on the wire (the sequence number used to be one)
+                    let mut seed = if fooling.rand { crate::rng::seed32() } else { t.seq ^ 0x9E37_79B9 | 1 };
+                    let fake_host = fake_host(rule.hfs_host.as_deref(), hn, &mut seed);
                     let rep = rule.fake_repeats;
                     let at = |p: usize| t.seq.wrapping_add(p as u32);
                     seg(&mut out, t.seq, &payload[..host], real, 1, next_id());
@@ -484,14 +506,7 @@ pub fn chunk_to_mss(out: Vec<Vec<u8>>, mss: usize) -> Vec<Vec<u8>> {
 
 /// The made-up host name of `hostfakesplit`, `host_size` bytes long (the reference engine `desync.c`).
 fn fake_host(mod_host: Option<&str>, host_size: usize, rng: &mut u32) -> Vec<u8> {
-    let next = |r: &mut u32| {
-        let mut x = *r | 1;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        *r = x;
-        (x >> 11) as usize
-    };
+    let next = |r: &mut u32| (crate::mask::next32(r) >> 11) as usize;
     let az = |r: &mut u32| b'a' + (next(r) % 26) as u8;
     let az09 = |r: &mut u32| {
         let k = next(r) % 36;
@@ -678,6 +693,34 @@ pub(crate) mod tests {
         assert_eq!(&o[2..4], &[8, 10]);
         assert_eq!(u32::from_be_bytes([o[4], o[5], o[6], o[7]]), 0x1000u32.wrapping_add(TS_INC as u32));
         assert_eq!(&o[12..14], &[19, 18]);
+    }
+
+    #[test]
+    fn randomised_fooling_varies_per_packet_and_the_md5_digest_is_not_a_function_of_the_header() {
+        use std::collections::HashSet;
+        let ch = hello(Some("www.example.com"));
+        let orig = mk4(5000, 900_000, &ch);
+        let t = parse_tcp(&orig).unwrap();
+        let r = TcpRule { fake: Some(ch.clone()), fake_repeats: 1, fool: Fool { badseq: true, ts: true, md5sig: true, ttl: Some(3), rand: true, ..Default::default() }, ..Default::default() };
+        let (mut ts_steps, mut digests, mut seq_steps, mut ack_steps) = (HashSet::new(), HashSet::new(), HashSet::new(), HashSet::new());
+        for _ in 0..40 {
+            // the same sequence number and IP ID every time: the old digest was a function of exactly these
+            let out = desync(&r, &orig, &t, None, 1);
+            assert!(checksum_ok(&out[0]));
+            let f = parse_tcp(&out[0]).unwrap();
+            let o = &out[0][f.ip_len + 20..f.payload_off];
+            let ts = u32::from_be_bytes([o[4], o[5], o[6], o[7]]);
+            let step = 0x1000u32.wrapping_sub(ts);
+            assert!((300_000..2_300_000).contains(&step), "timestamp step {step}");
+            ts_steps.insert(step);
+            digests.insert(o[14..30].to_vec());
+            let back = 5000u32.wrapping_sub(f.seq);
+            assert!((5_000..65_000).contains(&back), "sequence step {back}");
+            seq_steps.insert(back);
+            ack_steps.insert(900_000u32.wrapping_sub(f.ack));
+        }
+        assert_eq!(digests.len(), 40, "a fresh MD5 digest every time");
+        assert!(ts_steps.len() > 35 && seq_steps.len() > 35 && ack_steps.len() > 35);
     }
 
     #[test]
