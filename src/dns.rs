@@ -898,6 +898,28 @@ fn undo(path: &Path, b: &Backup) -> Result<(), String> {
     Ok(())
 }
 
+/// The DNS settings as they were BEFORE this session touched anything (WARP included).
+static BEFORE: Mutex<Option<(Instant, Snapshot)>> = Mutex::new(None);
+
+/// Called at the very start of a session, before WARP connects: WARP replaces the adapter's servers with
+/// its own local stub while it is up, so a snapshot taken later would not hold the user's real DNS.
+pub fn remember(layout: &Layout) {
+    if is_applied() || !matches!(read_backup(&backup_path(layout)), Saved::Missing) {
+        return; // the settings are ours already (a running session or a crashed one): not "before"
+    }
+    if let Ok(s) = os::snapshot() {
+        *BEFORE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), s));
+    }
+}
+
+fn snapshot_for_apply() -> Result<Snapshot, String> {
+    let early = BEFORE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match early {
+        Some((at, s)) if at.elapsed() < Duration::from_secs(600) => Ok(s),
+        _ => os::snapshot(),
+    }
+}
+
 /// Applies `choice` system-wide, verifies it with a real lookup and rolls back if that fails.
 pub fn apply(layout: &Layout, choice: Choice, strict: bool, allow_plain: bool) -> Result<Applied, String> {
     if is_applied() {
@@ -923,7 +945,7 @@ pub fn apply(layout: &Layout, choice: Choice, strict: bool, allow_plain: bool) -
         Choice::Auto => pick_auto()?,
         Choice::Off => return Err(tr("DNS не меняется (выбрано «не менять»)", "DNS is left alone (set to “leave as is”)").to_owned()),
     };
-    let snap = os::snapshot()?;
+    let snap = snapshot_for_apply()?;
     if !snap.entries.iter().any(|e| matches!(e, Entry::Adapter { .. } | Entry::Link { .. })) {
         return Err(tr("не найдено активного сетевого подключения со шлюзом", "no active network connection with a gateway was found").to_owned());
     }
@@ -1265,7 +1287,12 @@ pub mod ps {
                 Entry::Adapter { index, v4, v6, .. } => {
                     let statics: Vec<String> = v4.iter().chain(v6).cloned().collect();
                     let set = if statics.is_empty() {
-                        format!("Set-DnsClientServerAddress -InterfaceIndex {index} -ResetServerAddresses")
+                        // Automatic before: reset only what is still ours (or WARP's stub). When WARP has put the
+                        // user's own servers back when it disconnected, they are not touched.
+                        let ours = all_provider_ips().iter().map(|a| format!("'{a}'")).collect::<Vec<_>>().join(",");
+                        format!(
+                            "$cur = @((Get-DnsClientServerAddress -InterfaceIndex {index}).ServerAddresses | ForEach-Object {{ $_ -replace '^::ffff:', '' }}); if (-not $cur -or @($cur | Where-Object {{ @({ours}) -contains $_ -or $_ -like '127.0.2.*' }}).Count -gt 0) {{ Set-DnsClientServerAddress -InterfaceIndex {index} -ResetServerAddresses }}"
+                        )
                     } else {
                         format!("Set-DnsClientServerAddress -InterfaceIndex {index} -ServerAddresses @({})", quoted_list(&statics))
                     };

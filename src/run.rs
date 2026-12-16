@@ -553,6 +553,7 @@ pub fn start(layout: &Layout, a: StartArgs) -> Result<(), String> {
     if a.headless {
         sys::set_graceful(false); // while the session starts, a stop request must clean up as usual
     }
+    crate::dns::remember(layout);
     if a.bypass {
         return start_bypass(layout, a);
     }
