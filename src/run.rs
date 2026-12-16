@@ -418,6 +418,7 @@ pub fn stop_session() {
 pub fn connect_warp(warp: &Warp, timeout: Duration) -> (bool, f32, String) {
     let t0 = Instant::now();
     session::set_warp_owned(true);
+    crate::dns::settle();
     warp.connect();
     let (ok, status) = warp.wait_connected(timeout);
     (ok, t0.elapsed().as_secs_f32(), status)
@@ -592,6 +593,7 @@ pub fn start(layout: &Layout, a: StartArgs) -> Result<(), String> {
         if !out.is_empty() {
             println!("{out}");
         }
+        crate::dns::settle();
         warp.launch_app();
         println!("{}", tr("Подключаю Cloudflare WARP…", "Connecting Cloudflare WARP..."));
         session::set_warp_owned(true);

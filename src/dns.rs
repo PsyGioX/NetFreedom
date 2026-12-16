@@ -875,6 +875,49 @@ pub fn ranked_for(rows: &[Row], transport: Transport) -> Vec<&'static Provider> 
     v.into_iter().map(|(p, _)| p).collect()
 }
 
+/// The last automatic pick is kept for this long: the measurement costs seconds (every provider is
+/// asked for real, with a 16 KB stream), which is too much to pay at every start.
+const AUTO_CACHE_SECS: u64 = 6 * 3600;
+
+fn auto_cache_path(layout: &Layout) -> PathBuf {
+    layout.utils.join("dns-auto.txt")
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// `provider<TAB>partner<TAB>unix time`, or None when it is missing, old, or names an unknown provider.
+fn read_auto_cache(layout: &Layout) -> Option<(&'static Provider, Option<&'static Provider>)> {
+    let t = fs::read_to_string(auto_cache_path(layout)).ok()?;
+    let f: Vec<&str> = t.trim().split('\t').collect();
+    let at: u64 = f.get(2)?.parse().ok()?;
+    let now = now_secs();
+    if at > now || now - at > AUTO_CACHE_SECS {
+        return None;
+    }
+    let (first, second) = (*f.first()?, *f.get(1)?);
+    let p = PROVIDERS.iter().find(|p| p.name == first)?;
+    Some((p, PROVIDERS.iter().find(|q| q.name == second && q.name != p.name)))
+}
+
+fn write_auto_cache(layout: &Layout, p: &Provider, partner: Option<&Provider>) {
+    let line = format!("{}\t{}\t{}\n", p.name, partner.map_or("-", |q| q.name), now_secs());
+    let _ = crate::util::write_atomic(&auto_cache_path(layout), line.as_bytes());
+}
+
+/// The provider for `Choice::Auto`: the remembered pick while it is fresh, otherwise a measurement.
+/// The bool says that the answer came from the cache.
+fn pick_auto_cached(layout: &Layout) -> Result<(&'static Provider, bool), String> {
+    if let Some((p, partner)) = read_auto_cache(layout) {
+        set_partner(partner);
+        return Ok((p, true));
+    }
+    let p = pick_auto()?;
+    write_auto_cache(layout, p, partner_of(p));
+    Ok((p, false))
+}
+
 fn pick_auto() -> Result<&'static Provider, String> {
     let rows = bench(6);
     let order = ranked(&rows);
@@ -898,25 +941,52 @@ fn undo(path: &Path, b: &Backup) -> Result<(), String> {
     Ok(())
 }
 
-/// The DNS settings as they were BEFORE this session touched anything (WARP included).
-static BEFORE: Mutex<Option<(Instant, Snapshot)>> = Mutex::new(None);
+/// The DNS settings as they were BEFORE this session touched anything (WARP included), being read in
+/// the background: PowerShell needs a second or two, and the menu must not wait for it.
+static BEFORE: Mutex<Option<mpsc::Receiver<(Instant, Snapshot)>>> = Mutex::new(None);
 
 /// Called at the very start of a session, before WARP connects: WARP replaces the adapter's servers with
 /// its own local stub while it is up, so a snapshot taken later would not hold the user's real DNS.
+/// Returns at once; `settle()` waits for the result where it matters (before WARP connects).
 pub fn remember(layout: &Layout) {
     if is_applied() || !matches!(read_backup(&backup_path(layout)), Saved::Missing) {
         return; // the settings are ours already (a running session or a crashed one): not "before"
     }
-    if let Ok(s) = os::snapshot() {
-        *BEFORE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), s));
+    let (tx, rx) = mpsc::channel();
+    *BEFORE.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+    std::thread::spawn(move || {
+        if let Ok(s) = os::snapshot() {
+            let _ = tx.send((Instant::now(), s));
+        }
+    });
+}
+
+fn take_before(wait: Duration) -> Option<Snapshot> {
+    let rx = BEFORE.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    match rx.recv_timeout(wait) {
+        Ok((at, s)) if at.elapsed() < Duration::from_secs(600) => Some(s),
+        _ => None,
+    }
+}
+
+/// Blocks until the early snapshot is in (at most 15 s); call it right before WARP connects. The result
+/// is kept for `apply`.
+pub fn settle() {
+    let rx = BEFORE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(rx) = rx {
+        let got = rx.recv_timeout(Duration::from_secs(15)).ok();
+        let (tx, rx2) = mpsc::channel();
+        if let Some(g) = got {
+            let _ = tx.send(g);
+        }
+        *BEFORE.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx2);
     }
 }
 
 fn snapshot_for_apply() -> Result<Snapshot, String> {
-    let early = BEFORE.lock().unwrap_or_else(|e| e.into_inner()).take();
-    match early {
-        Some((at, s)) if at.elapsed() < Duration::from_secs(600) => Ok(s),
-        _ => os::snapshot(),
+    match take_before(Duration::from_secs(15)) {
+        Some(s) => Ok(s),
+        None => os::snapshot(),
     }
 }
 
@@ -937,12 +1007,17 @@ pub fn apply(layout: &Layout, choice: Choice, strict: bool, allow_plain: bool) -
         }
     }
 
+    let mut from_cache = false;
     let provider = match choice {
         Choice::Fixed(p) => {
             set_partner(None);
             p
         }
-        Choice::Auto => pick_auto()?,
+        Choice::Auto => {
+            let (p, cached) = pick_auto_cached(layout)?;
+            from_cache = cached;
+            p
+        }
         Choice::Off => return Err(tr("DNS не меняется (выбрано «не менять»)", "DNS is left alone (set to “leave as is”)").to_owned()),
     };
     let snap = snapshot_for_apply()?;
@@ -971,6 +1046,11 @@ pub fn apply(layout: &Layout, choice: Choice, strict: bool, allow_plain: bool) -
     });
     let Some(first) = first else {
         let _ = undo(&path, &backup);
+        if from_cache {
+            // the remembered pick no longer works (another network, a new block): measure afresh, once
+            let _ = fs::remove_file(auto_cache_path(layout));
+            return apply(layout, choice, strict, allow_plain);
+        }
         return Err(format!(
             "{} {} ({}): {}",
             tr("Резолвер", "The resolver"),
