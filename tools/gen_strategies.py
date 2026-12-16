@@ -398,6 +398,23 @@ TECH.update({
     "hf-ok": HF("ok.ru"),
     "hf-sber": HF("sberbank.ru"),
     "hf-wb": HF("wildberries.ru"),
+    # December 2026: the hostfake family with a fake ClientHello FILE of that site (Chrome 158 shape,
+    # new random keys and GREASE for every connection through `rnd`) instead of a built-in one
+    "hf-dzen-bin": [
+        "--nf-desync=fake,hostfakesplit", "--nf-desync-hostfakesplit-mod=host=dzen.ru,altorder=1",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=5",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_dzen_ru.bin", "--nf-desync-fake-tls-mod=rnd,dupsid",
+    ],
+    "hf-ok-bin": [
+        "--nf-desync=fake,hostfakesplit", "--nf-desync-hostfakesplit-mod=host=ok.ru,altorder=1",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=5",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_ok_ru.bin", "--nf-desync-fake-tls-mod=rnd,dupsid",
+    ],
+    "hf-max-bin": [
+        "--nf-desync=fake,hostfakesplit", "--nf-desync-hostfakesplit-mod=host=max.ru,altorder=1",
+        "--nf-desync-fooling=ts", "--nf-desync-repeats=5",
+        "--nf-desync-fake-tls={BIN}tls_clienthello_max_ru.bin", "--nf-desync-fake-tls-mod=rnd,dupsid",
+    ],
     # the hello in five pieces and no fake packet at all: nothing for a fake ban to react to
     "hello-cut-a": [
         "--nf-desync=multisplit", "--nf-desync-split-pos=1,3,sniext+1,midsld",
@@ -567,6 +584,9 @@ BYPASS = [
     ("hf-ok", "like hostfake with the name ok.ru (a name the white list lets through, 2026)", "hf-ok", 6),
     ("hf-sber", "like hostfake with the name sberbank.ru", "hf-sber", 6),
     ("hf-wb", "like hostfake with the name wildberries.ru", "hf-wb", 6),
+    ("hf-dzen-bin", "hostfake with dzen.ru and a Chrome 158 fake file of that site, fresh keys every time", "hf-dzen-bin", 6),
+    ("hf-ok-bin", "hostfake with ok.ru and a Chrome 158 fake file of that site, fresh keys every time", "hf-ok-bin", 6),
+    ("hf-max-bin", "hostfake with max.ru and a Chrome 158 fake file of that site, fresh keys every time", "hf-max-bin", 6),
     ("hf-r3", "like hostfake with 3 repeats: a smaller burst per connection", "hf-r3", 3),
     ("hf-r8", "like hostfake with 8 repeats: for providers that need more noise", "hf-r8", 6),
     ("hf-plain-order", "like hostfake without altorder=1", "hf-plain-order", 6),

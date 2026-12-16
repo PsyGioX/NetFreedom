@@ -176,9 +176,9 @@ const QUICK_BYPASS: [&str; 17] = ["hostfake", "alt13", "disorder-ya", "hf-mail",
 /// They differ from each other only in the TLS technique, which has no effect on the latency of the
 /// WARP handshake, so the game goal skips them (unless `--full`) instead of measuring 13 more
 /// scenarios that cannot differ; the bypass goal runs them all.
-const BYPASS_VARIANTS: [&str; 18] = [
+const BYPASS_VARIANTS: [&str; 21] = [
     "hf-mail", "hf-vk", "hf-gosuslugi", "hf-ozon", "hf-rzd", "hf-dzen", "hf-r3", "hf-r8", "hf-plain-order", "disorder-mail", "disorder-r3", "mask-hf",
-    "mask-hostfake-ts", "hf-ok", "hf-sber", "hf-wb", "yt-disorder", "yt-disorder2",
+    "mask-hostfake-ts", "hf-ok", "hf-sber", "hf-wb", "hf-dzen-bin", "hf-ok-bin", "hf-max-bin", "yt-disorder", "yt-disorder2",
 ];
 
 /// Builds the list of scenarios for the given options (pure, unit-tested). Every strategy is unique
@@ -817,14 +817,14 @@ mod tests {
     fn scenario_lists_have_no_duplicates() {
         let all = scenarios(&TuneArgs::default());
         // baseline + 9 WARP strategies + 42 bypass strategies (low latency)
-        assert_eq!(all.len(), 1 + 9 + 42, "the 18 one-factor variants are not measured for the game goal");
+        assert_eq!(all.len(), 1 + 9 + 42, "the 21 one-factor variants are not measured for the game goal");
         assert!(all[0].profile.is_none());
         let labels: std::collections::HashSet<_> = all.iter().map(|s| s.label.clone()).collect();
         assert_eq!(labels.len(), all.len());
         assert_eq!(scenarios(&TuneArgs { quick: true, ..Default::default() }).len(), 1 + 9);
-        assert_eq!(scenarios(&TuneArgs { full: true, ..Default::default() }).len(), 1 + 9 + 120);
+        assert_eq!(scenarios(&TuneArgs { full: true, ..Default::default() }).len(), 1 + 9 + 126);
         let b = scenarios(&TuneArgs { bypass: true, ..Default::default() });
-        assert_eq!(b.len(), 1 + 60, "bypass goal: baseline + the 60 bypass strategies, no WARP strategies");
+        assert_eq!(b.len(), 1 + 63, "bypass goal: baseline + the 63 bypass strategies, no WARP strategies");
         assert!(b.iter().skip(1).all(|s| s.bypass_goal && s.profile.unwrap().is_bypass()));
         let q = scenarios(&TuneArgs { bypass: true, quick: true, ..Default::default() });
         assert_eq!(q.len(), 1 + QUICK_BYPASS.len(), "every quick name must exist in the table");

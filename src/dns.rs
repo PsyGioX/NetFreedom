@@ -625,6 +625,21 @@ fn is_ip(s: &str) -> bool {
     s.parse::<IpAddr>().is_ok()
 }
 
+/// The local DNS stub that Cloudflare WARP puts on the adapter while it is connected (127.0.2.2 and
+/// 127.0.2.3, also written `::ffff:127.0.2.x`). It exists only for as long as WARP is up, so it is
+/// never "the previous DNS": putting it back after WARP has gone leaves the machine with a dead resolver.
+fn is_warp_stub(a: &str) -> bool {
+    match a.trim().parse::<IpAddr>() {
+        Ok(IpAddr::V4(v)) => v.octets()[..3] == [127, 0, 2] && matches!(v.octets()[3], 2 | 3),
+        Ok(IpAddr::V6(v)) => v.to_ipv4_mapped().is_some_and(|m| m.octets()[..3] == [127, 0, 2] && matches!(m.octets()[3], 2 | 3)),
+        Err(_) => false,
+    }
+}
+
+fn without_warp_stub(v: Vec<String>) -> Vec<String> {
+    v.into_iter().filter(|a| !is_warp_stub(a)).collect()
+}
+
 /// A DoH template that is safe to put inside a quoted PowerShell string.
 fn is_template(s: &str) -> bool {
     s.starts_with("https://") && s.len() < 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-._~:/?=&%".contains(c))
@@ -690,7 +705,7 @@ impl Backup {
                     if !v4.iter().chain(&v6).all(|a| is_ip(a)) {
                         return None;
                     }
-                    entries.push(Entry::Adapter { index: f.get(1)?.trim().parse().ok()?, name: f.get(2)?.to_string(), v4, v6, v6_active: f.get(5)? == &"1" });
+                    entries.push(Entry::Adapter { index: f.get(1)?.trim().parse().ok()?, name: f.get(2)?.to_string(), v4: without_warp_stub(v4), v6: without_warp_stub(v6), v6_active: f.get(5)? == &"1" });
                 }
                 "doh" => {
                     let ip = f.get(1)?.trim().to_owned();
@@ -1175,8 +1190,11 @@ pub mod ps {
                     if !v4.iter().chain(&v6).all(|a| is_ip(a)) {
                         return Err("an adapter reports DNS servers that are not IP addresses; nothing was changed".into());
                     }
+                    // WARP's own stub is not the user's DNS: an adapter that has only it goes back to automatic
+                    let (v4, v6) = (without_warp_stub(v4), without_warp_stub(v6));
+                    let v6_active = words(f[5], |c| c == ',').iter().any(|a| !is_warp_stub(a));
                     let index = f[1].trim().parse().map_err(|_| "bad adapter index".to_owned())?;
-                    entries.push(Entry::Adapter { index, name: clean(f[2]), v4, v6, v6_active: !f[5].trim().is_empty() });
+                    entries.push(Entry::Adapter { index, name: clean(f[2]), v4, v6, v6_active });
                 }
                 "DOH" if f.len() >= 3 => {
                     let ip = f[1].trim().to_owned();
@@ -1933,6 +1951,29 @@ mod tests {
             Entry::Link { name: "enp3s0".into(), dns: vec!["192.168.1.1".into(), "fe80::1%2".into(), "1.1.1.1#cloudflare-dns.com".into()], tls: "no".into(), domains: vec!["lan".into(), "~corp.example".into()], default_route: "yes".into() },
             Entry::Link { name: "wlan0".into(), dns: vec![], tls: String::new(), domains: vec![], default_route: String::new() },
         ]
+    }
+
+    #[test]
+    fn the_warp_dns_stub_is_never_restored_as_the_previous_dns() {
+        for a in ["127.0.2.2", "127.0.2.3", "::ffff:127.0.2.2", "::ffff:127.0.2.3"] {
+            assert!(is_warp_stub(a), "{a}");
+        }
+        for a in ["127.0.0.1", "127.0.2.4", "::1", "1.1.1.1", "192.168.1.1"] {
+            assert!(!is_warp_stub(a), "{a}");
+        }
+        // an adapter that WARP had already taken over: only the stub is seen, so it goes back to automatic
+        let out = "IF\t12\tEthernet\t127.0.2.2,127.0.2.3\t::ffff:127.0.2.2,::ffff:127.0.2.3\t::ffff:127.0.2.2,::ffff:127.0.2.3\n";
+        let s = ps::parse_snapshot(out).unwrap();
+        assert_eq!(s.entries[0], Entry::Adapter { index: 12, name: "Ethernet".into(), v4: vec![], v6: vec![], v6_active: false });
+        assert!(ps::restore_script(&s.entries).contains("-ResetServerAddresses"));
+        // the user's own servers next to the stub stay
+        let out = "IF\t12\tEthernet\t127.0.2.2,192.168.1.1\t\t\n";
+        let s = ps::parse_snapshot(out).unwrap();
+        assert_eq!(s.entries[0], Entry::Adapter { index: 12, name: "Ethernet".into(), v4: vec!["192.168.1.1".into()], v6: vec![], v6_active: false });
+        // an old backup that was written with the stub in it is repaired when it is read
+        let b = Backup { pid: 1, provider: "cloudflare".into(), strict: false, transport: Transport::Doh, entries: vec![Entry::Adapter { index: 3, name: "Wi-Fi".into(), v4: vec!["127.0.2.2".into(), "127.0.2.3".into()], v6: vec!["::ffff:127.0.2.2".into()], v6_active: true }] };
+        let back = Backup::parse(&b.render()).unwrap();
+        assert_eq!(back.entries[0], Entry::Adapter { index: 3, name: "Wi-Fi".into(), v4: vec![], v6: vec![], v6_active: true });
     }
 
     #[test]
