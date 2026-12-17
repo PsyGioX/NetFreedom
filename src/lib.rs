@@ -71,6 +71,8 @@ pub mod uninstall;
 pub mod windivert;
 
 #[cfg(unix)]
+pub mod nfnative;
+#[cfg(unix)]
 pub mod nfqws;
 #[cfg(unix)]
 #[path = "sys_unix.rs"]

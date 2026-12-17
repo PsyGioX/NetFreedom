@@ -78,12 +78,12 @@ fn open_log() -> Result<File, String> {
         .map_err(|e| format!("cannot create {}: {e}", log_path().display()))
 }
 
-fn nft_bin() -> Result<std::path::PathBuf, String> {
+pub(crate) fn nft_bin() -> Result<std::path::PathBuf, String> {
     crate::util::find_in(&crate::util::SYSTEM_DIRS, "nft")
         .ok_or_else(|| "nft not found: install the nftables package".to_string())
 }
 
-fn run_nft(script: &str) -> Result<(), String> {
+pub(crate) fn run_nft(script: &str) -> Result<(), String> {
     let mut c = Command::new(nft_bin()?)
         .args(["-f", "-"])
         .stdin(Stdio::piped())
@@ -102,7 +102,7 @@ fn run_nft(script: &str) -> Result<(), String> {
 
 /// Enables conntrack byte/packet accounting (needed by `ct original packets`). Remembers the old
 /// value in /run so that `stop` can restore it. Returns whether the limit can be used.
-fn enable_ct_accounting() -> bool {
+pub(crate) fn enable_ct_accounting() -> bool {
     match fs::read_to_string(ACCT) {
         Ok(v) if v.trim() == "1" => true,
         Ok(v) => {
@@ -117,7 +117,7 @@ fn enable_ct_accounting() -> bool {
     }
 }
 
-fn restore_ct_accounting() -> bool {
+pub(crate) fn restore_ct_accounting() -> bool {
     let Ok(s) = fs::read_to_string(STATE) else { return false };
     let prev = s.lines().find_map(|l| l.strip_prefix("acct_prev=")).unwrap_or("0").to_owned();
     let _ = fs::write(ACCT, prev);
@@ -125,7 +125,7 @@ fn restore_ct_accounting() -> bool {
     true
 }
 
-fn queue_is_bound() -> bool {
+pub(crate) fn queue_is_bound() -> bool {
     fs::read_to_string("/proc/net/netfilter/nfnetlink_queue")
         .is_ok_and(|t| t.lines().any(|l| l.split_whitespace().next() == Some(&QNUM.to_string())))
 }
@@ -175,7 +175,7 @@ fn lists_reachable_by_everyone(lists: &std::path::Path) -> bool {
 /// An archive that went through Windows (or a zip tool that does not store modes) unpacks the
 /// bundled `nfqws` without the execute bit, and spawning it then fails with "Permission denied".
 /// We run as root here, so give the file back the bit instead of sending the user to `chmod`.
-fn ensure_executable(exe: &std::path::Path) {
+pub(crate) fn ensure_executable(exe: &std::path::Path) {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     // through a descriptor opened with O_NOFOLLOW: root must not chmod whatever a link points to
     let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(exe) else { return };

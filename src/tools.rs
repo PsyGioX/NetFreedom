@@ -387,7 +387,7 @@ pub fn report_text(layout: &Layout) -> String {
     #[cfg(windows)]
     let _ = writeln!(r, "Driver:      WinDivert.dll {} / WinDivert64.sys {}", exists(&layout.root, "bin\\WinDivert.dll"), exists(&layout.root, "bin\\WinDivert64.sys"));
     #[cfg(unix)]
-    let _ = writeln!(r, "Engine:      nfqws {}", layout.nfqws_exe().is_some());
+    let _ = writeln!(r, "Engine:      built-in (NFQUEUE), external nfqws fallback: {}", layout.nfqws_exe().is_some());
     let _ = writeln!(r, "Engine runs: {}", crate::backend::engine_running());
     match crate::warp::Warp::locate() {
         Some(w) => {

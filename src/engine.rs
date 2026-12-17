@@ -295,6 +295,8 @@ pub struct Plan {
     pub filter: String,
     pub rules: Vec<Rule>,
     pub tcp: Vec<TcpSpec>,
+    /// Server ports whose inbound SYN-ACK the engine wants to see (`autottl` learns the distance from it).
+    pub synack_ports: Vec<(u16, u16)>,
 }
 
 fn parse_ports(s: &str) -> Result<Vec<(u16, u16)>, String> {
@@ -722,6 +724,7 @@ impl Plan {
         }
         let mut seen = std::collections::HashSet::new();
         clauses.retain(|c| seen.insert(c.clone()));
+        let tcp_filter_present = !clauses.is_empty();
         let mut tcp_filter = (!clauses.is_empty()).then(|| format!("not impostor and not loopback and outbound and tcp and ({})", clauses.join(" or ")));
         // autottl learns the server's distance from its SYN-ACK
         let mut synack_ports: Vec<(u16, u16)> = tcp.iter().filter(|s| !s.inert && s.autottl.is_some()).flat_map(|s| s.ports.iter().copied()).collect();
@@ -752,7 +755,7 @@ impl Plan {
             (Some(u), Some(t)) => format!("({u}) or ({t})"),
             (None, None) => return Err("the profile has no rules".into()),
         };
-        Ok(Plan { filter, rules, tcp })
+        Ok(Plan { filter, rules, tcp, synack_ports: if tcp_filter_present { synack_ports } else { Vec::new() } })
     }
 }
 

@@ -15,8 +15,9 @@
 // You should have received a copy of the GNU General Public License along with
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! One interface over the two engines: the built-in one on the WinDivert driver (Windows) and
-//! nfqws + nftables (Linux).
+//! One interface over the platforms: the built-in engine on the WinDivert driver (Windows) and the
+//! built-in engine on NFQUEUE + nftables (Linux). On Linux an external `nfqws` is only a fallback for
+//! a strategy the built-in engine cannot run (and is not shipped any more).
 
 use crate::paths::Layout;
 
@@ -41,7 +42,8 @@ pub fn check_engine(layout: &Layout) -> Result<(), String> {
     }
     #[cfg(unix)]
     {
-        layout.nfqws_exe().map(|_| ()).ok_or_else(|| "nfqws not found: put it into bin/ (or bin/linux-<arch>/) or install it into PATH.".to_string())
+        let _ = layout;
+        crate::nfqws::nft_bin().map(|_| ()).map_err(|e| format!("{e} (the built-in engine installs its rules with nft)"))
     }
 }
 
@@ -70,7 +72,7 @@ pub fn engine_running() -> bool {
     }
     #[cfg(unix)]
     {
-        crate::sys::is_running("nfqws")
+        crate::nfnative::is_active() || crate::nfnative::other_instance_running() || crate::sys::is_running("nfqws")
     }
 }
 
@@ -90,6 +92,18 @@ pub fn start(layout: &Layout, args: &[String]) -> Result<(), String> {
     }
     #[cfg(unix)]
     {
+        // NETFREEDOM_ENGINE=nfqws forces the external engine (it has to be installed by the user)
+        let forced = std::env::var("NETFREEDOM_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("nfqws"));
+        if !forced {
+            match crate::nfnative::start(layout, args, false) {
+                Ok(()) => return Ok(()),
+                // a strategy the built-in engine cannot run: an nfqws that the user installed may still run it
+                Err(e) if e.starts_with("this strategy cannot run") && layout.nfqws_exe().is_some() => {
+                    crate::ui::warn(&format!("{e}; trying the external nfqws"));
+                }
+                Err(e) => return Err(e),
+            }
+        }
         crate::nfqws::start(layout, args, false)
     }
 }
@@ -113,7 +127,10 @@ pub fn stop_all() -> Vec<(String, Outcome)> {
     }
     #[cfg(unix)]
     {
-        crate::nfqws::stop_all()
+        let mut v = crate::nfqws::stop_all();
+        let native = crate::nfnative::stop_all();
+        v.extend(native.into_iter().filter(|(n, _)| n != "nft table netfreedom"));
+        v
     }
 }
 
@@ -124,7 +141,7 @@ pub fn native_active() -> bool {
     }
     #[cfg(unix)]
     {
-        false
+        crate::nfnative::is_active()
     }
 }
 
@@ -135,6 +152,6 @@ pub fn native_stop() -> Option<crate::engine::Stats> {
     }
     #[cfg(unix)]
     {
-        None
+        crate::nfnative::stop()
     }
 }

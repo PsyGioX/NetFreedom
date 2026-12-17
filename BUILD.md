@@ -43,7 +43,7 @@ cd NetFreedom
 Для сборки конкретного релиза переключитесь на его тег:
 
 ```bash
-git checkout v4.11.4
+git checkout v4.12.0
 ```
 
 Все команды ниже выполняются из корня репозитория.
@@ -147,7 +147,7 @@ cd ..
 
 ### 5. Архив
 
-Подставьте номер версии вместо `<версия>` (например, `4.11.4`):
+Подставьте номер версии вместо `<версия>` (например, `4.12.0`):
 
 ```bash
 tar -C package -czf NetFreedom-<версия>-linux-x64.tar.gz .
@@ -167,7 +167,7 @@ sha256sum NetFreedom-<версия>-linux-x64.tar.gz
 ./package/netfreedom doctor    # проверяет окружение (права, nftables, движок)
 ```
 
-Для запуска (`start`, `tune`) нужны root и `nftables`; движок `nfqws` лежит в `bin/linux-*/`.
+Для запуска (`start`, `tune`) нужны root и `nftables`; встроенный движок работает через NFQUEUE (внешний `nfqws` больше не нужен и не поставляется).
 
 ```bash
 sudo ./package/netfreedom start
@@ -177,7 +177,7 @@ sudo ./package/netfreedom start
 
 ```bash
 cargo build --example dump_args
-python3 tools/validate_strategies.py     # прогоняет все стратегии через реальный nfqws --dry-run
+python3 tools/validate_strategies.py     # прогоняет все стратегии через nfqws --dry-run (нужен установленный nfqws; только для мейнтейнера)
 ```
 
 Запускайте после любого изменения стратегий: скрипт ловит опечатки в аргументах до релиза.
@@ -188,7 +188,7 @@ python3 tools/validate_strategies.py     # прогоняет все страт�
 
 ```bash
 set -euo pipefail
-VERSION=4.11.4                       # укажите нужную версию
+VERSION=4.12.0                       # укажите нужную версию
 
 cargo test --locked
 cargo build --release --locked
@@ -308,7 +308,7 @@ Get-FileHash "NetFreedom-<версия>-windows-x64.zip" -Algorithm SHA256
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$Version = '4.11.4'                  # укажите нужную версию
+$Version = '4.12.0'                  # укажите нужную версию
 
 cargo test --locked
 cargo build --release --locked
@@ -357,8 +357,8 @@ MSVC: так собираются официальные пакеты. Резу�
 Релиз в CI запускается пушем тега `v*`:
 
 ```bash
-git tag v4.11.4
-git push origin v4.11.4
+git tag v4.12.0
+git push origin v4.12.0
 ```
 
 Тогда же формируется аттестация сборки (`actions/attest-build-provenance`). Версия в теге должна

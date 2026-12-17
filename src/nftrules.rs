@@ -126,6 +126,12 @@ fn ports_set(list: &str) -> String {
 /// Builds the nft script. `ct_limit`: only queue the first packets of each connection (needs
 /// conntrack accounting). `skip_lo`: never touch loopback (always true outside of tests).
 pub fn ruleset(c: &Capture, qnum: u16, ct_limit: bool, skip_lo: bool) -> String {
+    ruleset_with(c, qnum, ct_limit, skip_lo, &[])
+}
+
+/// Like [`ruleset`], plus an inbound chain that queues the SYN-ACK of connections to `synack` server
+/// ports: the built-in engine learns the server's distance (`autottl`) from it.
+pub fn ruleset_with(c: &Capture, qnum: u16, ct_limit: bool, skip_lo: bool, synack: &[(u16, u16)]) -> String {
     let queue = format!("queue flags bypass to {qnum}");
     let ct = if ct_limit { "ct original packets 1-12 " } else { "" };
     let mut r = String::new();
@@ -156,7 +162,16 @@ pub fn ruleset(c: &Capture, qnum: u16, ct_limit: bool, skip_lo: bool) -> String 
             r.push_str(&format!("    udp dport {ports} {payload}{queue}\n"));
         }
     }
-    r.push_str("  }\n}\n");
+    r.push_str("  }\n");
+    if !synack.is_empty() {
+        let ports = set(synack.iter().map(|&(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }));
+        r.push_str(&format!("  chain prerouting {{\n    type filter hook prerouting priority -150; policy accept;\n"));
+        if skip_lo {
+            r.push_str("    iifname \"lo\" return\n");
+        }
+        r.push_str(&format!("    tcp sport {ports} tcp flags & (syn | ack) == (syn | ack) {queue}\n  }}\n"));
+    }
+    r.push_str("}\n");
     r
 }
 

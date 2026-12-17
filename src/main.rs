@@ -37,7 +37,7 @@ use nf::uninstall;
 const HELP: &str = "\
 NetFreedom - an open, local, reversible way to reach the open Internet
 Full access through Cloudflare WARP (any site, Telegram, Instagram, WhatsApp, games), or direct bypass of blocks (YouTube, Discord, Cloudflare sites).
-Windows: built-in engine + WinDivert driver.  Linux: nfqws + nftables.
+Windows: built-in engine + WinDivert driver.  Linux: built-in engine (NFQUEUE) + nftables.
 
 USAGE
   netfreedom                          interactive menu

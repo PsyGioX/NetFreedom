@@ -119,8 +119,8 @@ pub fn run(layout: &Layout) -> Result<(), String> {
     println!("  {}", tr("ПОЛНОЕ УДАЛЕНИЕ NetFreedom", "FULL UNINSTALL of NetFreedom"));
     println!("================================================================\n");
     println!("{}", tr(
-        "Будет сделано: отключён WARP, убрана служба автозапуска, остановлен nfqws, удалена таблица nftables `inet netfreedom`, возвращён DNS системы.",
-        "This will: disconnect WARP, remove the autostart service, stop nfqws, remove the nftables table `inet netfreedom` and restore the system's DNS.",
+        "Будет сделано: отключён WARP, убрана служба автозапуска, остановлен движок, удалена таблица nftables `inet netfreedom`, возвращён DNS системы.",
+        "This will: disconnect WARP, remove the autostart service, stop the engine, remove the nftables table `inet netfreedom` and restore the system's DNS.",
     ));
     println!("{}: {}\n", tr("Папка", "Folder"), root.display());
     println!("  1. {}", tr("Очистить систему, папку оставить", "Clean the system, keep this folder"));
@@ -201,7 +201,7 @@ pub fn run(layout: &Layout) -> Result<(), String> {
     println!("[5/5] {}", tr("Проверка", "Verification"));
     let mut problems = 0;
     if backend::engine_running() {
-        ui::warn(tr("nfqws всё ещё работает", "nfqws is still running"));
+        ui::warn(tr("движок всё ещё работает", "the engine is still running"));
         problems += 1;
     }
     if nft_table_present() {
