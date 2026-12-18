@@ -8,7 +8,7 @@
 # provenance attestation, so anybody can prove with `gh attestation verify` that the exe came from
 # this repository. NOT RUN YET: try it with a tag such as v4.5.1-test first.
 #
-# Three jobs, each with only the rights it needs:
+# Windows and Linux are built side by side; four jobs, each with only the rights it needs:
 #   build    compiles and tests; the only job with a third-party action; no secrets, read-only token.
 #   package  signs the exe and assembles the package; holds the signing certificate, uses only
 #            actions published by GitHub itself and has a read-only token.
@@ -56,6 +56,50 @@ jobs:
         with:
           name: netfreedom-unsigned
           path: target/release/netfreedom.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  build-linux:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Assemble the package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cp -r dist/linux package
+          cp target/release/netfreedom package/netfreedom
+          chmod 755 package/netfreedom
+          cp LICENSE THIRD-PARTY-NOTICES.md PHILOSOPHY.md README.md package/
+          rm -f package/SHA256SUMS.txt
+          ( cd package
+            find . -type f ! -name SHA256SUMS.txt | sed 's|^\./||' | LC_ALL=C sort | \
+              while read -r f; do printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f"; done > SHA256SUMS.txt
+            sha256sum -c --quiet SHA256SUMS.txt )
+          ./package/netfreedom --version
+          ./package/netfreedom verify
+          ARCHIVE="NetFreedom-${TAG}-linux-x64.tar.gz"
+          tar -C package -czf "$ARCHIVE" .
+          sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux
+          path: |
+            NetFreedom-${{ github.ref_name }}-linux-x64.tar.gz
+            NetFreedom-${{ github.ref_name }}-linux-x64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 1
 
@@ -122,7 +166,7 @@ jobs:
           retention-days: 1
 
   release:
-    needs: package
+    needs: [package, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write       # create the release
@@ -133,12 +177,17 @@ jobs:
         with:
           name: release
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             package/netfreedom.exe
             NetFreedom-${{ github.ref_name }}-windows-x64.zip
+            NetFreedom-${{ github.ref_name }}-linux-x64.tar.gz
 
       - name: Publish
         env:
@@ -146,4 +195,5 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes \
-            "NetFreedom-${TAG}-windows-x64.zip" package/SHA256SUMS.txt
+            "NetFreedom-${TAG}-windows-x64.zip" package/SHA256SUMS.txt \
+            "NetFreedom-${TAG}-linux-x64.tar.gz" "NetFreedom-${TAG}-linux-x64.tar.gz.sha256"

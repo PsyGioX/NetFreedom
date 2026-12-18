@@ -85,6 +85,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub mod crash;
 pub mod maint;
 pub mod web;
+pub mod update;
 pub mod verify;
 
 #[cfg(test)]

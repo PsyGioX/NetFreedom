@@ -54,6 +54,8 @@ USAGE
   netfreedom dns [status|list|bench|set|restore]  encrypted DNS: Cloudflare, Google or Quad9 (DoH on Windows 11, DoT on Linux)
   netfreedom ipset [none|any|loaded]  switch the address filter (no argument: show it)
   netfreedom fakes [list|set ..|check|regen]  show / change / audit / rebuild the fake packets
+  netfreedom update [--check]         safe update of the lists and fakes from GitHub (SHA-256 checked, with rollback)
+      --rollback | --status | --force | --manifest-sha256 <hash>
   netfreedom discord-clean            clear the Discord cache (fixes stuck voice / updates)
   netfreedom autostart <on|off|status|run>  run at logon (Windows task) / boot (systemd);
                                       on [--bypass] [--strategy <n>] [--delay <s>] (default delay 15 s), run = start it now
@@ -217,7 +219,7 @@ fn dispatch(args: &[String]) -> (i32, bool) {
                 }
             }
         }
-        "start" | "stop" | "tune" | "uninstall" | "doctor" | "ipset" | "lists" | "fakes" | "discord-clean" | "autostart" | "flushdns" | "report" | "reset-settings" | "" => {
+        "start" | "stop" | "tune" | "uninstall" | "doctor" | "ipset" | "lists" | "update" | "fakes" | "discord-clean" | "autostart" | "flushdns" | "report" | "reset-settings" | "" => {
             if !sys::is_elevated() {
                 if sys::relaunch_elevated(args) {
                     return (0, false);
@@ -263,6 +265,7 @@ fn dispatch(args: &[String]) -> (i32, bool) {
                 "discord-clean" => finish(maint::discord_clean(), true),
                 "autostart" => finish(maint::autostart(rest), true),
                 "lists" => finish(nf::tools::lists(&layout, rest), true),
+                "update" => finish(nf::update::run(&layout, rest), true),
                 "flushdns" => finish(nf::tools::flush_dns(), true),
                 "report" => finish(nf::tools::report(&layout), true),
                 "reset-settings" => finish(nf::tools::reset_settings(&layout), true),
@@ -787,6 +790,16 @@ fn autostart_menu(layout: &Layout) -> Result<(), String> {
     }
 }
 
+fn update_menu(layout: &Layout) -> Result<(), String> {
+    println!("{}", ui::tr("1 = проверить и обновить, 2 = только проверить, 3 = откатить последнее обновление, Enter = назад", "1 = check and update, 2 = check only, 3 = undo the last update, Enter = back"));
+    match ui::ask(ui::tr("Выбор", "Select"), "").trim() {
+        "1" => nf::update::run(layout, &[]),
+        "2" => nf::update::run(layout, &["--check".to_string()]),
+        "3" => nf::update::run(layout, &["--rollback".to_string()]),
+        _ => Ok(()),
+    }
+}
+
 fn tools_menu(layout: &Layout) {
     loop {
         ui::clear();
@@ -802,11 +815,12 @@ fn tools_menu(layout: &Layout) {
         ui::say(&ui::section(ui::tr("ПРОГРАММА", "PROGRAM"), ui::PANEL_W));
         menu_item("8", ui::tr("Автозапуск", "Autostart"), ui::tr("режим, стратегия, задержка", "mode, strategy, delay"));
         menu_item("9", ui::tr("Очистить кэш Discord", "Clear the Discord cache"), ui::tr("если застрял голос или обновление", "stuck voice or update"));
+        menu_item("U", ui::tr("Обновить списки и фейки", "Update lists and fakes"), ui::tr("с GitHub, проверка SHA-256, откат", "from GitHub, SHA-256 checked, rollback"));
         menu_item("R", ui::tr("Отчёт для issue", "Report for an issue"), ui::tr("файл без IP и имени пользователя", "a file without IP and user name"));
         menu_item("X", ui::tr("Сбросить настройки", "Reset the settings"), ui::tr("стратегии, порты, DNS, сервер", "strategies, ports, DNS, server"));
         menu_item("0", ui::tr("Назад", "Back"), "");
         println!();
-        let r = match ui::choice(ui::tr("Выбор: ", "Select: "), "123456789RX0") {
+        let r = match ui::choice(ui::tr("Выбор: ", "Select: "), "123456789URX0") {
             '1' => lists_menu(layout),
             '2' => {
                 let _ = maint::ipset(layout, None);
@@ -820,6 +834,7 @@ fn tools_menu(layout: &Layout) {
             '7' => nf::tools::hosts_check(),
             '8' => autostart_menu(layout),
             '9' => maint::discord_clean(),
+            'U' => update_menu(layout),
             'R' => nf::tools::report(layout),
             'X' => nf::tools::reset_settings(layout),
             _ => return,

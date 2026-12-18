@@ -205,6 +205,10 @@ pub fn run(layout: &Layout) -> Result<(), String> {
             ui::skip(&format!("{path}: rebuilt on this computer by `fakes regen` (normal)"));
             continue;
         }
+        if verdict == Verdict::Mismatch && actual.as_deref().is_some_and(|a| crate::update::was_updated_to(layout, path, a)) {
+            ui::skip(&format!("{path}: {}", "updated by `netfreedom update` (normal)"));
+            continue;
+        }
         match verdict {
             Verdict::Ok => ok += 1,
             Verdict::Changed => ui::skip(&format!("{path}: changed (normal for lists and user files)")),
