@@ -147,7 +147,10 @@ def initial_keys(dcid):
 
 
 def hp_mask(hp, sample):
-    return Cipher(algorithms.AES(hp), modes.ECB()).encryptor().update(sample)
+    # RFC 9001 5.4.3 asks for the raw AES block function on one 16-byte sample. CBC with a zero IV
+    # over exactly one block is that function (and avoids the ECB mode, which has no other use here).
+    assert len(sample) == 16
+    return Cipher(algorithms.AES(hp), modes.CBC(bytes(16))).encryptor().update(sample)
 
 
 def crypto_frames(d):

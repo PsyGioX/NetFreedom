@@ -628,6 +628,23 @@ pub fn stop_all() -> Vec<(String, Outcome)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn random_bytes_never_break_the_parser_or_the_checksum_fixer() {
+        let mut r = crate::rng::Csprng::from_key([3; 8]);
+        for round in 0..4000 {
+            let n = (r.next_u32() % 300) as usize;
+            let mut buf: Vec<u8> = (0..n).map(|_| r.next_u32() as u8).collect();
+            if round % 2 == 0 && buf.len() >= 20 {
+                // a plausible header so the deeper branches run too
+                buf[0] = if round % 4 == 0 { 0x45 } else { 0x60 };
+                buf[9] = if round % 8 < 4 { 6 } else { 17 };
+                buf[6] = if round % 16 < 8 { 6 } else { 0 };
+            }
+            let _ = parse(&buf);
+            fix_checksums(&mut buf);
+        }
+    }
+
     use super::*;
 
     fn tcp4(payload: &[u8]) -> Vec<u8> {

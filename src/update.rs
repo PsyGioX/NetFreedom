@@ -461,7 +461,7 @@ fn restore(layout: &Layout) -> Result<usize, String> {
     let mut n = 0;
     for l in index.lines() {
         let Some((id, path)) = l.split_once(' ') else { continue };
-        if classify(path).is_none() || path.contains("..") {
+        if classify(path).is_none() || path.contains("..") || !(id == "-" || (!id.is_empty() && id.len() <= 6 && id.bytes().all(|b| b.is_ascii_digit()))) {
             continue;
         }
         let lp = local_path(layout, path);

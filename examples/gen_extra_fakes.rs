@@ -10,19 +10,8 @@
 use nf::mask::{self, Mask};
 use std::path::Path;
 
-const TLS: &[(&str, &str)] = &[
-    ("dzen_ru", "dzen.ru"),
-    ("ok_ru", "ok.ru"),
-    ("max_ru", "max.ru"),
-    ("rutube_ru", "rutube.ru"),
-    ("mail_ru", "mail.ru"),
-];
-const QUIC: &[(&str, &str)] = &[
-    ("dzen_ru", "dzen.ru"),
-    ("ok_ru", "ok.ru"),
-    ("max_ru", "max.ru"),
-    ("www_youtube_com", "www.youtube.com"),
-];
+const TLS: &[(&str, &str)] = &[("ozon_ru", "ozon.ru"), ("wildberries_ru", "wildberries.ru"), ("avito_ru", "avito.ru")];
+const QUIC: &[(&str, &str)] = &[("ozon_ru", "ozon.ru"), ("avito_ru", "avito.ru")];
 
 fn main() {
     let dirs: Vec<String> = std::env::args().skip(1).collect();

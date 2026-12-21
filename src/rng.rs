@@ -105,7 +105,9 @@ fn weak_seed() -> [u8; 32] {
     for (i, k) in key.iter_mut().enumerate() {
         *k = ((mix >> ((i % 4) * 32)) as u32).rotate_left(i as u32 * 3) ^ 0xA5A5_5A5A_u32.wrapping_mul(i as u32 + 1);
     }
-    let b = chacha20_block(&key, 1, &[0, 0, 0]);
+    // the nonce comes from the same observations as the key; only used when the OS has no randomness
+    let nonce = [(mix >> 96) as u32 ^ 0x6e66_6e66, (mix >> 64) as u32, mix as u32];
+    let b = chacha20_block(&key, 1, &nonce);
     let mut out = [0u8; 32];
     for (i, w) in b[..8].iter().enumerate() {
         out[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
@@ -131,11 +133,14 @@ pub struct Csprng {
     out: [u32; 8],
     left: usize,
     produced: u64,
+    /// Number of blocks made so far; it is the block nonce. The key is replaced after every block
+    /// (fast key erasure), so no (key, nonce) pair repeats either way; a counter makes that visible.
+    blocks: u64,
 }
 
 impl Csprng {
     pub fn from_key(key: [u32; 8]) -> Self {
-        Self { key, out: [0; 8], left: 0, produced: 0 }
+        Self { key, out: [0; 8], left: 0, produced: 0, blocks: 0 }
     }
 
     pub fn from_os() -> Self {
@@ -152,7 +157,9 @@ impl Csprng {
             }
             self.produced = 0;
         }
-        let b = chacha20_block(&self.key, 0, &[0, 0, 0]);
+        self.blocks = self.blocks.wrapping_add(1);
+        let nonce = [0, self.blocks as u32, (self.blocks >> 32) as u32];
+        let b = chacha20_block(&self.key, 0, &nonce);
         self.key.copy_from_slice(&b[..8]);
         self.out.copy_from_slice(&b[8..]);
         self.left = 8;
