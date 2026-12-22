@@ -312,7 +312,7 @@ pub fn stop() -> Option<Stats> {
 /// came. It was 20 ms, and with the default Windows timer (about 15.6 ms) a `sleep(20)` really lasts
 /// 31 ms: that much was added to a held first packet. A scan of a short list is cheap, so the tick
 /// is short; with the 1 ms timer requested by [`latency`] it is accurate.
-const FLUSH_TICK_MS: u64 = 4;
+const FLUSH_TICK_MS: u64 = 1;
 
 /// Timing hygiene of the packet path (Windows). None of this touches packets; it only stops Windows
 /// from sleeping, slowing or de-prioritising the process that injects them. Every call is best

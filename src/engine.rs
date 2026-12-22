@@ -931,7 +931,7 @@ const QUIC_REFAKE_MS: u64 = 1000;
 const REASM_MAX_BYTES: usize = 16 * 1024 + 5;
 /// The OS sends the segments of one write back to back, so the rest of a ClientHello follows
 /// within microseconds; anything slower is not the case this is meant for.
-const REASM_TIMEOUT_MS: u64 = 250;
+const REASM_TIMEOUT_MS: u64 = 120;
 /// Largest data segment the kernel-side filter hands over besides a hello's first segment (see
 /// `Plan::from_args`). A hello is only collected when what is still missing fits into it, so the
 /// engine never waits for a segment that the filter would not deliver.
@@ -940,7 +940,7 @@ const REASM_MAX_SEGMENTS: usize = 16;
 const MAX_HOLDS: usize = 256;
 /// A QUIC ClientHello needs two Initial datagrams today, three at most.
 const QHOLD_MAX_DGRAMS: usize = 4;
-const QHOLD_TIMEOUT_MS: u64 = 150;
+const QHOLD_TIMEOUT_MS: u64 = 80;
 
 /// A captured packet kept back until the rest of its message has been seen.
 struct Held {
@@ -1376,10 +1376,13 @@ impl Engine {
         };
         let tuned_rule;
         let uses_fooling = !fakes.is_empty() || matches!(rule.split, Split::FakedSplit | Split::FakedDisorder | Split::HostFakeSplit);
-        let rule: &TcpRule = if uses_fooling && (tune.md5sig() || tune.extra_repeats() > 0) {
+        let rule: &TcpRule = if uses_fooling && (tune.md5sig() || tune.extra_repeats() > 0 || tune.level > 0) {
             let mut r = rule.clone();
             r.fool.md5sig |= tune.md5sig();
-            r.fake_repeats = (r.fake_repeats.max(1) + tune.extra_repeats()).min(3);
+            // a fixed number of copies is itself a pattern: on a network that already needed more,
+            // draw 0 or 1 extra copy per hello (never more than 3 in all, so the cost stays small)
+            let jitter = if tune.level > 0 { mask::below(&mut self.rng, 2) as u32 } else { 0 };
+            r.fake_repeats = (r.fake_repeats.max(1) + tune.extra_repeats() + jitter).min(3);
             tuned_rule = r;
             &tuned_rule
         } else {

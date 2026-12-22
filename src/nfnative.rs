@@ -70,7 +70,7 @@ const QUEUE_MAXLEN: u32 = 16_384;
 const RCVBUF: libc::c_int = 8 * 1024 * 1024;
 /// How long a blocked `recv` waits before it looks at the stop flag.
 const RECV_TIMEOUT_MS: i64 = 100;
-const FLUSH_TICK_MS: u64 = 4;
+const FLUSH_TICK_MS: u64 = 1;
 /// `Addr` words used by this backend (the engine treats `Addr` as opaque and copies it).
 const ADDR_ID: usize = 0;
 const ADDR_HAS_ID: usize = 1;
