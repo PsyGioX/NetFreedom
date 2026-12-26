@@ -43,11 +43,13 @@ pub struct Config {
     /// Fakes sent in front of a new game flow: empty / `lean` = 100 bytes x 2, `full` = the old
     /// 1250 bytes x 6 (see `capture::set_full_fakes`).
     pub burst: String,
+    /// Country whose censorship the strategy search is tuned for (`ru`, `by`, ...); empty = `ru`.
+    pub country: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { profile: String::new(), bypass: String::new(), mode: 1, cap: 1, tcp: String::new(), udp: String::new(), target: String::new(), lang: String::new(), dns: String::new(), dns_strict: false, dns_plain: false, burst: String::new() }
+        Self { profile: String::new(), bypass: String::new(), mode: 1, cap: 1, tcp: String::new(), udp: String::new(), target: String::new(), lang: String::new(), dns: String::new(), dns_strict: false, dns_plain: false, burst: String::new(), country: String::new() }
     }
 }
 
@@ -70,6 +72,7 @@ impl Config {
                 "dns_strict" => c.dns_strict = v == "1",
                 "dns_plain" => c.dns_plain = v == "1",
                 "burst" => c.burst = v.to_ascii_lowercase().replace("lean", "").replace(|ch: char| !ch.is_ascii_alphanumeric(), ""),
+                "country" => c.country = v.to_ascii_lowercase().chars().filter(|ch| ch.is_ascii_lowercase()).take(8).collect(),
                 _ => {}
             }
         }
@@ -78,8 +81,8 @@ impl Config {
 
     pub fn render(&self) -> String {
         format!(
-            "profile={}\nbypass={}\nmode={}\ncap={}\ntcp={}\nudp={}\ntarget={}\nlang={}\ndns={}\ndns_strict={}\ndns_plain={}\nburst={}\n",
-            self.profile, self.bypass, self.mode, self.cap, self.tcp, self.udp, self.target, self.lang, self.dns, u8::from(self.dns_strict), u8::from(self.dns_plain), self.burst
+            "profile={}\nbypass={}\nmode={}\ncap={}\ntcp={}\nudp={}\ntarget={}\nlang={}\ndns={}\ndns_strict={}\ndns_plain={}\nburst={}\ncountry={}\n",
+            self.profile, self.bypass, self.mode, self.cap, self.tcp, self.udp, self.target, self.lang, self.dns, u8::from(self.dns_strict), u8::from(self.dns_plain), self.burst, self.country
         )
     }
 
@@ -103,7 +106,7 @@ mod tests {
 
     #[test]
     fn roundtrip_and_legacy_files() {
-        let c = Config { profile: "warp".into(), bypass: "split".into(), mode: 3, cap: 2, tcp: "80".into(), udp: "3074".into(), target: "203.0.113.7".into(), lang: "ru".into(), dns: "quad9".into(), dns_strict: true, dns_plain: false, burst: "full".into() };
+        let c = Config { profile: "warp".into(), bypass: "split".into(), mode: 3, cap: 2, tcp: "80".into(), udp: "3074".into(), target: "203.0.113.7".into(), lang: "ru".into(), dns: "quad9".into(), dns_strict: true, dns_plain: false, burst: "full".into(), country: "tr".into() };
         assert_eq!(Config::parse(&c.render()), c);
         // file written by the BAT launcher (CRLF, .bat suffix kept as is)
         let old = Config::parse("profile=general (ALT).bat\r\nmode=2\r\ncap=1\r\ntcp=\r\nudp=\r\n");

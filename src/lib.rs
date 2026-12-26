@@ -22,6 +22,8 @@
 //! is unit-tested on any OS; everything that touches the OS sits behind `cfg`.
 
 pub mod adapt;
+pub mod auto;
+pub mod country;
 pub mod backend;
 pub mod capture;
 pub mod config;

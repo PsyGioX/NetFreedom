@@ -170,7 +170,7 @@ impl Scenario {
 
 /// `--quick` for the bypass goal: the strategies that are most often the answer (about a third of
 /// the full run).
-const QUICK_BYPASS: [&str; 17] = ["hostfake", "alt13", "disorder-ya", "hf-mail", "hf-vk", "hf-ok", "hf-r3", "mask-hf", "balanced", "mask", "hello-cut-a", "hostfake-tcp", "disorder", "alt11", "split", "yt-disorder", "yt-disorder2"];
+pub(crate) const QUICK_BYPASS: [&str; 17] = ["hostfake", "alt13", "disorder-ya", "hf-mail", "hf-vk", "hf-ok", "hf-r3", "mask-hf", "balanced", "mask", "hello-cut-a", "hostfake-tcp", "disorder", "alt11", "split", "yt-disorder", "yt-disorder2"];
 
 /// One-factor variants of the strategies that won in field reports (see tools/gen_strategies.py).
 /// They differ from each other only in the TLS technique, which has no effect on the latency of the
@@ -351,7 +351,7 @@ fn evaluate(layout: &Layout, warp: Option<&Warp>, sc: &Scenario, a: &TuneArgs, c
 }
 
 /// `evaluate`, but a panic only fails this scenario.
-fn evaluate_safe(layout: &Layout, warp: Option<&Warp>, sc: &Scenario, a: &TuneArgs, count: u32) -> Result1 {
+pub(crate) fn evaluate_safe(layout: &Layout, warp: Option<&Warp>, sc: &Scenario, a: &TuneArgs, count: u32) -> Result1 {
     match crash::guard(|| evaluate(layout, warp, sc, a, count)) {
         Ok(r) => r,
         Err(msg) => {

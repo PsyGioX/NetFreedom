@@ -43,6 +43,8 @@ USAGE
   netfreedom                          interactive menu
   netfreedom start [options]          WARP: the engine protects the WARP handshake, WARP carries all the traffic
   netfreedom start --bypass [options] no WARP: unblock sites, YouTube and Discord directly
+  netfreedom auto [--bypass|--warp]   asks (or takes) the connection type, finds a strategy quickly, starts it
+  netfreedom country [code|list]      choose the country whose censorship auto mode is tuned for
   netfreedom tune [--bypass]          measure EVERY strategy on your connection and pick the best
   netfreedom stop                     emergency stop (WARP and the packet engine)
   netfreedom check [host] [count]     ping / jitter / packet loss (default 1.1.1.1, 50 probes)
@@ -219,7 +221,7 @@ fn dispatch(args: &[String]) -> (i32, bool) {
                 }
             }
         }
-        "start" | "stop" | "tune" | "uninstall" | "doctor" | "ipset" | "lists" | "update" | "fakes" | "discord-clean" | "autostart" | "flushdns" | "report" | "reset-settings" | "" => {
+        "start" | "stop" | "auto" | "country" | "tune" | "uninstall" | "doctor" | "ipset" | "lists" | "update" | "fakes" | "discord-clean" | "autostart" | "flushdns" | "report" | "reset-settings" | "" => {
             if !sys::is_elevated() {
                 if sys::relaunch_elevated(args) {
                     return (0, false);
@@ -237,11 +239,20 @@ fn dispatch(args: &[String]) -> (i32, bool) {
             // One handler for the whole run, installed before any thread exists: Ctrl+C, closing the
             // window, logoff and shutdown all undo what the session did (it only acts while armed).
             sys::install_cleanup_handler(session::cleanup);
-            if matches!(cmd, "start" | "" | "tune") {
+            if matches!(cmd, "start" | "" | "tune" | "auto") {
                 dns::recover_stale(&layout); // a crashed run may have left its DNS behind
             }
             match cmd {
                 "start" => start(&layout, rest),
+                "auto" => {
+                    sys::set_title("NetFreedom: auto");
+                    let r = nf::auto::Kind::parse(rest).and_then(|k| nf::auto::run(&layout, k));
+                    if r.is_err() || !session::is_active() {
+                        return finish(r, true);
+                    }
+                    menu(&layout)
+                }
+                "country" => finish(country_cmd(&layout, rest), false),
                 "tune" => tune_cmd(&layout, rest),
                 "stop" => {
                     run::stop();
@@ -514,6 +525,7 @@ fn menu(layout: &Layout) -> (i32, bool) {
             menu_item("1", ui::tr("Остановить всё", "Stop everything"), ui::tr("отключить WARP и движок", "disconnect WARP and the engine"));
             menu_item("3", ui::tr("Проверить качество сейчас", "Check quality now"), ui::tr("сначала проверяет туннель", "proves the tunnel first"));
         } else {
+            menu_item("A", ui::tr("Авто: само выберет и подключит", "Auto: picks and connects by itself"), ui::tr("тип подключения и стратегия", "connection type and strategy"));
             menu_item("1", ui::tr("Полный доступ через WARP", "Full access via WARP"), ui::tr("Telegram, Instagram, WhatsApp, игры", "Telegram, Instagram, WhatsApp, games"));
             // one dim line that says what the mode is for: a tunnel opens what is closed by IP address too
             ui::say(&format!("      {}", ui::paint(ui::DIM, ui::tr("туннель Cloudflare открывает и то, что закрыто по IP-адресу", "a Cloudflare tunnel also opens what is blocked by IP address"))));
@@ -526,6 +538,7 @@ fn menu(layout: &Layout) -> (i32, bool) {
         menu_item("6", ui::tr("Диагностика (doctor)", "Diagnostics (doctor)"), "");
         ui::say(&ui::section(ui::tr("НАСТРОЙКИ", "SETTINGS"), ui::PANEL_W));
         menu_item("5", ui::tr("IP игрового сервера", "Game server IP"), &current_target(layout));
+        menu_item("C", ui::tr("Страна (цензура)", "Country (censorship)"), &country_hint(layout));
         menu_item("D", ui::tr("DNS (шифрованный)", "DNS (encrypted)"), &dns_hint(layout));
         menu_item("B", ui::tr("Нагрузка на соединение", "Uplink burst"), &burst_hint(layout));
         menu_item("7", ui::tr("Инструменты: свои сайты, DNS, автозапуск, отчёт", "Tools: my sites, DNS, autostart, report"), "");
@@ -539,7 +552,7 @@ fn menu(layout: &Layout) -> (i32, bool) {
         }
         menu_item("0", ui::tr("Выход", "Exit"), if active { ui::tr("остановит всё", "stops everything") } else { "" });
         println!();
-        let keys = if active { "13456789NDBSL0" } else { "123456789NDBSLU0" };
+        let keys = if active { "13456789NCDBSL0" } else { "A123456789NCDBSLU0" };
         match (ui::choice(ui::tr("Выбор: ", "Select: "), keys), active) {
             ('1', true) => {
                 run::stop_session();
@@ -547,6 +560,13 @@ fn menu(layout: &Layout) -> (i32, bool) {
             }
             ('3', true) => {
                 quality_now();
+                pause_back();
+            }
+            ('A', false) => {
+                sys::set_title("NetFreedom: auto");
+                if let Err(e) = nf::auto::run(layout, None) {
+                    ui::error(&e);
+                }
                 pause_back();
             }
             ('1', false) => start_from_menu(layout, &[]),
@@ -619,6 +639,9 @@ fn menu(layout: &Layout) -> (i32, bool) {
                 }
                 pause_back();
             }
+            ('C', _) => {
+                country_menu(layout);
+            }
             ('L', _) => {
                 ui::set_ru(!ui::is_ru());
                 let code = if ui::is_ru() { "ru" } else { "en" };
@@ -642,6 +665,62 @@ fn menu(layout: &Layout) -> (i32, bool) {
                 }
                 return (0, false);
             }
+        }
+    }
+}
+
+fn country_hint(layout: &Layout) -> String {
+    let c = Config::load_with_legacy(&layout.cfg, &layout.cfg_legacy);
+    nf::country::current(&c.country).name().to_owned()
+}
+
+/// Menu item C: pick the country the strategy search is tuned for.
+fn country_menu(layout: &Layout) {
+    let cur = Config::load_with_legacy(&layout.cfg, &layout.cfg_legacy);
+    let now = nf::country::current(&cur.country);
+    ui::say(&ui::section(ui::tr("СТРАНА", "COUNTRY"), ui::PANEL_W));
+    for (i, k) in nf::country::COUNTRIES.iter().enumerate() {
+        menu_item(&(i + 1).to_string(), k.name(), if k.code == now.code { ui::tr("выбрано", "selected") } else { "" });
+    }
+    menu_item("0", ui::tr("Назад", "Back"), "");
+    println!();
+    let keys = &"123456789"[..nf::country::COUNTRIES.len()];
+    let pick = ui::choice(ui::tr("Выбор: ", "Select: "), &format!("{keys}0"));
+    let Some(idx) = pick.to_digit(10).filter(|d| *d >= 1).map(|d| d as usize - 1).filter(|i| *i < nf::country::COUNTRIES.len()) else { return };
+    apply_country(layout, &nf::country::COUNTRIES[idx]);
+    pause_back();
+}
+
+/// Saves the country, tells what is known about it and offers encrypted DNS where DNS is tampered with.
+fn apply_country(layout: &Layout, k: &nf::country::Country) {
+    save_cfg(layout, |c| c.country = k.code.to_owned());
+    ui::ok(&format!("{}: {}", ui::tr("Страна", "Country"), k.name()));
+    ui::say(&format!("  {}", k.note()));
+    ui::say(&format!("  {}", ui::tr("Дальше `Авто` (пункт A) и `tune` пробуют стратегии в порядке для этой страны. Это порядок проб, а не обещание результата.", "`Auto` (item A) and `tune` now try strategies in this country's order. That is a trial order, not a promise.")));
+    let cfg = Config::load_with_legacy(&layout.cfg, &layout.cfg_legacy);
+    if k.dns_tampered && cfg.dns.is_empty() && ui::yes_no(ui::tr("Включить шифрованный DNS (самый быстрый)? Он вступит в силу при следующем запуске.", "Turn on encrypted DNS (fastest)? It takes effect at the next start.")) {
+        save_cfg(layout, |c| c.dns = "auto".to_owned());
+    }
+}
+
+fn country_cmd(layout: &Layout, args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        None | Some("show") => {
+            let c = Config::load_with_legacy(&layout.cfg, &layout.cfg_legacy);
+            let k = nf::country::current(&c.country);
+            println!("{}: {} ({})\n  {}", ui::tr("Страна", "Country"), k.name(), k.code, k.note());
+            Ok(())
+        }
+        Some("list") => {
+            for k in nf::country::COUNTRIES {
+                println!("  {:<6} {}", k.code, k.name());
+            }
+            Ok(())
+        }
+        Some(code) => {
+            let k = nf::country::find(code).ok_or_else(|| format!("unknown country \"{code}\": see `netfreedom country list`"))?;
+            apply_country(layout, k);
+            Ok(())
         }
     }
 }
