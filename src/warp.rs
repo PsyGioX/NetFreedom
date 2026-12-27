@@ -56,6 +56,11 @@ impl Warp {
 
     /// Runs `warp-cli <args>` without a console window. Returns (success, combined output).
     pub fn run(&self, args: &[&str]) -> (bool, String) {
+        // a session ends by stopping the WARP service: any command but the ones that only look or
+        // undo (and so need nothing running) first brings it back (Windows)
+        if !matches!(args.first().copied(), Some("disconnect" | "status")) {
+            self.ensure_service();
+        }
         let mut cmd = Command::new(&self.cli);
         // Linux: every warp-cli command that needs the Terms of Service (tunnel protocol, connect,
         // registration) refuses to run without a TTY unless --accept-tos is passed. The daemon is
@@ -83,6 +88,7 @@ impl Warp {
     pub fn prepare(&self) -> Result<Option<String>, String> {
         #[cfg(windows)]
         {
+            self.ensure_service();
             Ok(None)
         }
         #[cfg(unix)]
@@ -201,12 +207,56 @@ impl Warp {
         self.run(&["tunnel", "stats"]).1
     }
 
-    /// Closes the tray application (Windows only).
+    /// Closes everything WARP keeps running in the background once the session is over: the tray
+    /// application and its helpers, then the `warp-svc` background service itself. The service is
+    /// started again by the next connect (`ensure_service`), so nothing is lost by stopping it.
     pub fn close_app(&self) {
         #[cfg(windows)]
-        kill_app();
+        {
+            kill_app();
+            let dirs = app_dirs(&crate::util::program_files_dirs());
+            for n in HELPERS.iter().filter(|n| **n != SERVICE_EXE) {
+                crate::sys::kill_by_name_in(n, &dirs);
+            }
+            let stopped = crate::sys::service_stop(SERVICE);
+            if !stopped || crate::sys::is_running(SERVICE_EXE) {
+                crate::sys::kill_by_name_in(SERVICE_EXE, &dirs);
+            }
+        }
+        #[cfg(unix)]
+        if crate::util::system_tool("systemctl").is_absolute() {
+            let _ = Command::new(crate::util::system_tool("systemctl")).args(["stop", "warp-svc"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    }
+
+    /// Windows: the WARP service must run before `warp-cli` can talk to it (it is stopped when a
+    /// session ends). Linux does the same in `prepare`.
+    pub fn ensure_service(&self) {
+        #[cfg(windows)]
+        if crate::sys::service_state(SERVICE) == crate::sys::SvcState::Stopped {
+            crate::sys::service_start(SERVICE);
+        }
+    }
+
+    /// Names of WARP background processes still alive (Windows; empty on Linux). Used after a stop
+    /// to say plainly what is left instead of claiming everything is gone.
+    pub fn leftovers(&self) -> Vec<&'static str> {
+        #[cfg(windows)]
+        {
+            HELPERS.iter().copied().filter(|n| crate::sys::is_running(n)).collect()
+        }
+        #[cfg(unix)]
+        {
+            Vec::new()
+        }
     }
 }
+
+/// The Windows service that runs `warp-svc.exe`.
+pub const SERVICE: &str = "CloudflareWARP";
+pub const SERVICE_EXE: &str = "warp-svc.exe";
+/// Processes the Cloudflare WARP application leaves in the background (Windows).
+pub const HELPERS: [&str; 5] = ["Cloudflare WARP.exe", "warp-taskbar.exe", "warp-diag.exe", "warp-dex.exe", SERVICE_EXE];
 
 /// The folders the Cloudflare WARP application is installed in, for the given Program Files roots.
 pub fn app_dirs(program_files: &[String]) -> Vec<String> {
@@ -223,6 +273,13 @@ pub fn kill_app() -> usize {
 #[cfg(test)]
 mod status_tests {
     use super::*;
+
+    #[test]
+    fn background_processes_are_named() {
+        assert!(HELPERS.contains(&"warp-svc.exe") && HELPERS.contains(&"Cloudflare WARP.exe"));
+        assert!(HELPERS.iter().all(|n| n.ends_with(".exe")));
+        assert_eq!(SERVICE, "CloudflareWARP");
+    }
 
     #[test]
     fn status_parsing() {

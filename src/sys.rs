@@ -371,6 +371,67 @@ pub fn service_state(name: &str) -> SvcState {
     }
 }
 
+/// Stops a service (it stays installed) and waits up to 4 s (this also runs while the console is
+/// being closed, when Windows gives a program only a few seconds). True when it is stopped afterwards
+/// or was never installed.
+pub fn service_stop(name: &str) -> bool {
+    unsafe {
+        let scm = OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return false;
+        }
+        let n = wide(name);
+        let h = OpenServiceW(scm, n.as_ptr(), SERVICE_STOP | SERVICE_QUERY_STATUS);
+        if h.is_null() {
+            let e = GetLastError();
+            CloseServiceHandle(scm);
+            return e == ERROR_SERVICE_DOES_NOT_EXIST;
+        }
+        let mut st: SERVICE_STATUS = zeroed();
+        ControlService(h, SERVICE_CONTROL_STOP, &mut st);
+        let mut stopped = false;
+        for _ in 0..40 {
+            if QueryServiceStatus(h, &mut st) == 0 || st.dwCurrentState == SERVICE_STOPPED {
+                stopped = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        CloseServiceHandle(h);
+        CloseServiceHandle(scm);
+        stopped
+    }
+}
+
+/// Starts an installed service and waits up to 15 s for it to run. True when it runs afterwards.
+pub fn service_start(name: &str) -> bool {
+    unsafe {
+        let scm = OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return false;
+        }
+        let n = wide(name);
+        let h = OpenServiceW(scm, n.as_ptr(), SERVICE_START | SERVICE_QUERY_STATUS);
+        if h.is_null() {
+            CloseServiceHandle(scm);
+            return false;
+        }
+        StartServiceW(h, 0, null());
+        let mut st: SERVICE_STATUS = zeroed();
+        let mut running = false;
+        for _ in 0..150 {
+            if QueryServiceStatus(h, &mut st) != 0 && st.dwCurrentState == SERVICE_RUNNING {
+                running = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        CloseServiceHandle(h);
+        CloseServiceHandle(scm);
+        running
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Removal {
     NotInstalled,

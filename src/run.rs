@@ -397,6 +397,10 @@ fn cleanup_verbose(had_warp: bool) {
     if had_warp {
         if let Some(w) = Warp::locate() {
             w.close_app();
+            let left = w.leftovers();
+            if !left.is_empty() {
+                ui::warn(&format!("{} {}", tr("Остались фоновые процессы WARP:", "WARP background processes are still running:"), left.join(", ")));
+            }
         }
     }
     session::set_warp_owned(false);
@@ -753,6 +757,12 @@ pub fn stop() {
                 ui::warn(&out);
             }
             w.close_app();
+            let left = w.leftovers();
+            if left.is_empty() {
+                ui::ok(tr("Фоновые процессы WARP (warp-svc и др.) остановлены", "WARP background processes (warp-svc and others) stopped"));
+            } else {
+                ui::warn(&format!("{} {}", tr("Остались фоновые процессы WARP:", "WARP background processes are still running:"), left.join(", ")));
+            }
         }
         None => ui::skip(tr("Cloudflare WARP не установлен", "Cloudflare WARP is not installed")),
     }
