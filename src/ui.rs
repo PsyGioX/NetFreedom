@@ -309,6 +309,60 @@ pub fn term_rows() -> usize {
     24
 }
 
+/// The menu needs this much room to be seen whole (it is about 31 lines plus a possible update
+/// notice and the prompt).
+pub const MENU_ROWS: usize = 38;
+pub const MENU_COLS: usize = 90;
+
+/// The size the window must grow to so that `rows` x `cols` fit; None when it is big enough already.
+/// The window only ever grows: a bigger window of the user's own is left alone.
+pub fn grown_size(cur_rows: usize, cur_cols: usize, rows: usize, cols: usize) -> Option<(usize, usize)> {
+    let (r, c) = (cur_rows.max(rows), cur_cols.max(cols));
+    if (r, c) == (cur_rows, cur_cols) { None } else { Some((r, c)) }
+}
+
+/// Grows the console window so that the whole menu fits. Best effort: some terminals ignore it,
+/// and a window can never be bigger than the screen.
+#[cfg(windows)]
+pub fn fit_window(rows: usize, cols: usize) {
+    use windows_sys::Win32::System::Console::*;
+    unsafe {
+        let h = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+        if GetConsoleScreenBufferInfo(h, &mut info) == 0 {
+            return;
+        }
+        let cur_h = (i32::from(info.srWindow.Bottom) - i32::from(info.srWindow.Top) + 1).max(1) as usize;
+        let cur_w = (i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left) + 1).max(1) as usize;
+        let max = GetLargestConsoleWindowSize(h);
+        let (rows, cols) = (rows.min(max.Y.max(1) as usize), cols.min(max.X.max(1) as usize));
+        let Some((new_h, new_w)) = grown_size(cur_h, cur_w, rows, cols) else { return };
+        let (new_h, new_w) = (new_h as i16, new_w as i16);
+        // the buffer must be at least as big as the window: grow it first, never shrink it
+        let buf = COORD { X: info.dwSize.X.max(new_w), Y: info.dwSize.Y.max(new_h) };
+        SetConsoleScreenBufferSize(h, buf);
+        let top = info.srWindow.Top.min(buf.Y - new_h).max(0);
+        let rect = SMALL_RECT { Left: 0, Top: top, Right: new_w - 1, Bottom: top + new_h - 1 };
+        SetConsoleWindowInfo(h, 1, &rect);
+    }
+}
+
+#[cfg(unix)]
+pub fn fit_window(rows: usize, cols: usize) {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() || std::env::var("TERM").map_or(true, |t| t == "dumb") {
+        return;
+    }
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    let known = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_row > 0 && ws.ws_col > 0;
+    let (cr, cc) = if known { (ws.ws_row as usize, ws.ws_col as usize) } else { (24, 80) };
+    if let Some((r, c)) = grown_size(cr, cc, rows, cols) {
+        // xterm "resize window" request; terminals that do not allow it just ignore it
+        print!("\x1b[8;{r};{c}t");
+        flush();
+    }
+}
+
 /// Number of columns a string takes on screen (escape sequences are not counted).
 pub fn visible_len(s: &str) -> usize {
     let mut n = 0;
@@ -456,6 +510,13 @@ pub fn spin_task<T: Send>(label: &str, work: impl FnOnce() -> T + Send) -> T {
 #[cfg(test)]
 mod ui_tests {
     use super::*;
+
+    #[test]
+    fn window_only_grows() {
+        assert_eq!(grown_size(24, 80, MENU_ROWS, MENU_COLS), Some((MENU_ROWS, MENU_COLS)));
+        assert_eq!(grown_size(60, 200, MENU_ROWS, MENU_COLS), None, "a big window is left alone");
+        assert_eq!(grown_size(24, 200, MENU_ROWS, MENU_COLS), Some((MENU_ROWS, 200)), "width is not shrunk");
+    }
 
     #[test]
     fn spin_task_returns_the_result_and_passes_a_panic_on() {

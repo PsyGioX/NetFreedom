@@ -515,6 +515,7 @@ fn burst_hint(layout: &Layout) -> String {
 
 fn menu(layout: &Layout) -> (i32, bool) {
     sys::set_title("NetFreedom");
+    ui::fit_window(ui::MENU_ROWS, ui::MENU_COLS);
     loop {
         let active = session::is_active();
         ui::clear();
@@ -678,6 +679,7 @@ fn country_hint(layout: &Layout) -> String {
 fn country_menu(layout: &Layout) {
     let cur = Config::load_with_legacy(&layout.cfg, &layout.cfg_legacy);
     let now = nf::country::current(&cur.country);
+    ui::clear();
     ui::say(&ui::section(ui::tr("СТРАНА", "COUNTRY"), ui::PANEL_W));
     for (i, k) in nf::country::COUNTRIES.iter().enumerate() {
         menu_item(&(i + 1).to_string(), k.name(), if k.code == now.code { ui::tr("выбрано", "selected") } else { "" });
