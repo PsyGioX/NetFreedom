@@ -61,6 +61,11 @@ impl Warp {
         if !matches!(args.first().copied(), Some("disconnect" | "status")) {
             self.ensure_service();
         }
+        self.run_raw(args)
+    }
+
+    /// `warp-cli <args>` exactly as asked, without touching the service.
+    fn run_raw(&self, args: &[&str]) -> (bool, String) {
         let mut cmd = Command::new(&self.cli);
         // Linux: every warp-cli command that needs the Terms of Service (tunnel protocol, connect,
         // registration) refuses to run without a TTY unless --accept-tos is passed. The daemon is
@@ -157,6 +162,11 @@ impl Warp {
     }
 
     pub fn disconnect(&self) -> (bool, String) {
+        // the service is stopped after a session: nothing is connected and there is no one to ask
+        #[cfg(windows)]
+        if crate::sys::service_state(SERVICE) == crate::sys::SvcState::Stopped {
+            return (true, String::new());
+        }
         self.run(&["disconnect"])
     }
 
@@ -233,8 +243,20 @@ impl Warp {
     /// session ends). Linux does the same in `prepare`.
     pub fn ensure_service(&self) {
         #[cfg(windows)]
-        if crate::sys::service_state(SERVICE) == crate::sys::SvcState::Stopped {
-            crate::sys::service_start(SERVICE);
+        {
+            use crate::sys::SvcState;
+            let st = crate::sys::service_state(SERVICE);
+            if st == SvcState::Stopped {
+                crate::sys::service_start(SERVICE);
+            }
+            if st != SvcState::Running && st != SvcState::NotInstalled {
+                // "running" is reported before the daemon opens its pipe: warp-cli would say
+                // "Unable to connect to the CloudflareWARP daemon" for a moment, so wait for it
+                let t0 = Instant::now();
+                while t0.elapsed() < Duration::from_secs(20) && self.run_raw(&["status"]).1.contains("Unable to connect") {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            }
         }
     }
 
